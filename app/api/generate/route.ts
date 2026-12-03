@@ -1,143 +1,312 @@
 import { NextResponse } from "next/server";
 import OpenAI from "openai";
+import {
+  AUDITOR_RULES,
+  BRAND_CONFIG,
+  GLOBAL_CAPTION_RULES,
+  IMAGE_PROMPT_RULES,
+  PERSONAL_BRAND_SCENES,
+  pickPostFormat,
+  pickRandomScene,
+} from "@/lib/contentRules";
 
-const PERSONAL_BRAND_SCENES = [
-  {
-    name: "Modern Studio + Laptop",
-    details:
-      "The person from the reference photo is standing in a sleek dark minimalist studio, holding an open silver laptop in one hand while looking confidently at the camera with a friendly expression. Wearing a clean black crewneck t-shirt. Soft cyan and purple rim lighting in the background, crisp commercial photography, shallow depth of field, open dark space on the top-left for bold headline text.",
-  },
-  {
-    name: "Sunlit Coffee Shop Coder",
-    details:
-      "The person from the reference photo is sitting at a warm wooden cafe table with an open laptop and a ceramic coffee mug, smiling naturally toward the camera as if sharing a quick tip. Wearing a casual olive overshirt. Warm natural morning window light, lifestyle editorial photography, soft bokeh cafe background, clean open space at the top for high-contrast headline text.",
-  },
-  {
-    name: "Dual-Monitor Night Desk",
-    details:
-      "The person from the reference photo is seated at a clean modern developer desk at night, turning slightly from a glowing dual-monitor coding setup to look at the camera. Wearing a dark hoodie. Cozy warm desk lamp paired with subtle blue screen glow, cinematic tech YouTuber thumbnail style, generous uncluttered space at the top for bold typography.",
-  },
-  {
-    name: "Bright Apple-Style Tech Ad",
-    details:
-      "The person from the reference photo is in a bright, clean off-white minimalist studio, holding a sleek laptop under one arm and pointing slightly upward toward floating headline text. Wearing a crisp white t-shirt and light denim jacket. Bright softbox commercial studio lighting, ultra-sharp editorial poster aesthetic, high-contrast black and electric-blue typography.",
-  },
-  {
-    name: "High-Contrast Yellow Poster",
-    details:
-      "Bold editorial magazine cover style on a vibrant matte yellow studio backdrop (#FACC15). The person from the reference photo is framed from the waist up, holding a laptop with an excited, approachable expression. Wearing a clean black t-shirt. Sharp studio lighting, crisp black bold headline text positioned cleanly above and beside them.",
-  },
-  {
-    name: "Holographic AI Workspace",
-    details:
-      "The person from the reference photo is holding an open laptop in a dark modern office while subtle, clean glowing UI icons and code sparks float gently above the laptop screen. Wearing a fitted charcoal jacket. Cinematic teal-and-violet lighting, sharp focus on the person's face, clean negative space in the upper third for bold glowing white headline text.",
-  },
-  {
-    name: "Outdoor Rooftop Builder",
-    details:
-      "The person from the reference photo is sitting on a modern rooftop terrace at golden hour with a laptop resting on their lap, smiling warmly at the camera. Wearing a casual smart-tech polo shirt. Soft sunset rim light, blurred city skyline in the background, crisp lifestyle photography, clean sky area at the top for bold readable text.",
-  },
-  {
-    name: "Focused Whiteboard Strategist",
-    details:
-      "The person from the reference photo is standing beside a sleek frosted glass board with minimal clean flowchart lines, holding a laptop in one hand and looking directly at the camera. Wearing a clean navy sweater. Bright modern tech startup office lighting, shallow depth of field, clean open space on the left for bold headline text.",
-  },
-  {
-    name: "Minimalist Deep Emerald Portrait",
-    details:
-      "The person from the reference photo is seated casually on a stool against a rich dark forest emerald studio backdrop (#064E3B), typing on a laptop on their lap while glancing up at the camera with a confident grin. Wearing a warm cream t-shirt. Soft directional editorial lighting, clean warm-cream typography placed cleanly at the top.",
-  },
-  {
-    name: "Retro-Modern Tech Zine",
-    details:
-      "Creative digital magazine cover layout with a light gray subtle grid background. The person from the reference photo is framed cleanly holding a laptop and smiling, styled with crisp studio lighting and subtle lime-green graphic tape accents around the edges. Bold black-and-lime cutout headline strips positioned cleanly in the upper section.",
-  },
-];
+function extractAndParseJson(raw: string) {
+  const cleaned = raw
+    .replace(/^```json\s*/i, "")
+    .replace(/^```\s*/i, "")
+    .replace(/```\s*$/i, "")
+    .trim();
+
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    const start = cleaned.indexOf("{");
+    const end = cleaned.lastIndexOf("}");
+    if (start !== -1 && end !== -1 && end > start) {
+      return JSON.parse(cleaned.slice(start, end + 1));
+    }
+    throw new Error("Model did not return valid JSON.");
+  }
+}
+
+async function callGroqJson(
+  client: OpenAI,
+  systemPrompt: string,
+  userPrompt: string,
+  temperature: number
+) {
+  const messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [
+    { role: "system", content: systemPrompt },
+    { role: "user", content: userPrompt },
+  ];
+
+  try {
+    const res = await client.chat.completions.create({
+      model: BRAND_CONFIG.model,
+      temperature,
+      max_tokens: 4096,
+      messages,
+      response_format: { type: "json_object" },
+    });
+    return extractAndParseJson(res.choices[0].message.content || "{}");
+  } catch (err: any) {
+    const isJsonValidationError =
+      err?.status === 400 || String(err?.message || "").includes("Failed to validate JSON");
+
+    if (!isJsonValidationError) throw err;
+
+    console.warn("Groq strict JSON validation failed; retrying with fallback parser...");
+    const fallbackRes = await client.chat.completions.create({
+      model: BRAND_CONFIG.model,
+      temperature,
+      max_tokens: 4096,
+      messages: [
+        ...messages,
+        {
+          role: "user",
+          content:
+            "IMPORTANT: Return ONLY a raw JSON object starting with { and ending with }. Use single quotes (') instead of double quotes inside your text values so the JSON stays 100% valid.",
+        },
+      ],
+    });
+
+    return extractAndParseJson(fallbackRes.choices[0].message.content || "{}");
+  }
+}
+
+function pickDifferentScene(excludeStyle?: string) {
+  const pool = excludeStyle
+    ? PERSONAL_BRAND_SCENES.filter((s) => s.name !== excludeStyle)
+    : PERSONAL_BRAND_SCENES;
+
+  if (pool.length === 0) return pickRandomScene();
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
+// Fetch recently published post hooks from Facebook to prevent conceptual repetition
+async function getRecentHistoryAvoidList(): Promise<string[]> {
+  const pageId = process.env.FB_PAGE_ID;
+  const token = process.env.FB_PAGE_ACCESS_TOKEN;
+  if (!pageId || !token) return [];
+
+  try {
+    const apiVer = BRAND_CONFIG?.metaApiVersion || "v26.0";
+    const res = await fetch(
+      `[https://graph.facebook.com/$](https://graph.facebook.com/$){apiVer}/${pageId}/published_posts?fields=message&limit=15&access_token=${token}`,
+      { cache: "no-store" }
+    );
+    const data = await res.json();
+    if (!data.data || !Array.isArray(data.data)) return [];
+
+    return data.data
+      .map((p: any) => (p.message || "").split("\n")[0].trim())
+      .filter((line: string) => line.length > 0);
+  } catch {
+    return [];
+  }
+}
 
 export async function POST(req: Request) {
   try {
-    const { topic } = await req.json();
+    const { topic, mode, excludeStyle, currentCaption } = await req.json();
 
     const apiKey = process.env.GROQ_API_KEY?.trim();
     if (!apiKey) {
-      return NextResponse.json({ error: "Missing GROQ_API_KEY in .env.local" }, { status: 500 });
+      return NextResponse.json(
+        { error: "Missing GROQ_API_KEY in .env.local" },
+        { status: 500 }
+      );
     }
 
     const client = new OpenAI({
       apiKey,
-      baseURL: "https://api.groq.com/openai/v1",
+      baseURL: "https://api.groq.com/openai/v1"
     });
 
-    // Pick a different personal scenario & visual theme on every click
-    const chosenScene =
-      PERSONAL_BRAND_SCENES[Math.floor(Math.random() * PERSONAL_BRAND_SCENES.length)];
+    const safeTopic = topic || "5 Free AI Tools Every Student Should Use for Exams";
+    const chosenFormat = pickPostFormat(safeTopic);
+    const chosenScene = pickDifferentScene(excludeStyle);
 
-    const prompt = `
-You are the content creator for the Facebook developer page 'Code & Prompt'.
-Topic: "${topic || "How to Stop AI From Writing Buggy Code"}"
+    // =========================================================
+    // FAST MODE 1: GENERATE 3 ALTERNATIVE SCROLL-STOPPING HOOKS
+    // =========================================================
+    if (mode === "hooks_only") {
+      const hookPrompt = `
+Topic: "${safeTopic}"
+Current Caption:
+${currentCaption || ""}
+
+Write 3 alternative Line-1 Facebook hooks designed to make a university student stop scrolling and tap 'See more'.
+STRICT RULES:
+- Each hook MUST be under 110 characters (fits before Facebook's mobile cutoff).
+- Put the student inside a vivid everyday moment (exam night, confusing lecture, wasted hours) + 1 emoji at the end.
+- Give 3 distinct angles:
+  1. Relatable Pain Scenario
+  2. Surprising Curiosity / Pattern Interrupt
+  3. Direct Mistake Callout
+- Use single quotes (') instead of double quotes inside values.
+
+Return ONLY valid JSON:
+{
+  "hooks": [
+    { "angle": "Pain Scenario", "text": "..." },
+    { "angle": "Curiosity", "text": "..." },
+    { "angle": "Mistake Callout", "text": "..." }
+  ]
+}
+`;
+      const hookResult = await callGroqJson(
+        client,
+        "You are a viral social media copywriter for student tech education. Return ONLY strictly valid JSON.",
+        hookPrompt,
+        0.85
+      );
+      return NextResponse.json({ hooks: hookResult.hooks || [] });
+    }
+
+    // =========================================================
+    // FAST MODE 2: REGENERATE IMAGE STYLE & PROMPT ONLY
+    // =========================================================
+    if (mode === "image_only") {
+      const stylePrompt = `
+You are a creative director designing a personal-brand Facebook graphic prompt for '${BRAND_CONFIG.pageName}'.
+Topic: "${safeTopic}"
+Assigned Post Format: "${chosenFormat.name}"
 Assigned Photo Scenario & Theme: "${chosenScene.name}"
 Scene Direction: ${chosenScene.details}
+Assigned Facial Expression & Pose: ${chosenFormat.expressionDirection}
 
-STRICT SIMPLICITY RULES:
-- Write in plain, friendly, everyday English. No heavy jargon or complicated buzzwords.
-- Keep everything short, clear, and immediately useful for developers and learners.
+${IMAGE_PROMPT_RULES}
+FORMAT-SPECIFIC IMAGE HEADLINE GUIDE:
+${chosenFormat.imageHeadlineGuide}
 
-Generate these exact fields:
+JSON FORMATTING RULE:
+Use single quotes (') instead of double quotes (") inside the image_prompt value.
 
-1. "post_caption":
-Match this exact friendly, punchy rhythm:
-- Line 1: A relatable, scroll-stopping hook about an everyday dev frustration (end with 1 emoji like ⚡). No "Hey everyone!".
-- Paragraph 2: 2 very simple sentences explaining the problem and the easy fix.
-- Paragraph 3: 1 short line saying we broke it down into simple steps they can copy and use right now.
-- Line 4: "👇 Check the comments below for the simple step-by-step guide and copy-paste template!"
-- Line 5: "Drop a comment: [Ask a simple, fun question developers will actually answer] 💬"
-- Signature: "— Code & Prompt ✦"
-- Hashtags: "#codeandprompt" plus 4 simple, relevant hashtags.
-
-2. "comment_content":
-Write in super clean, simple plain text (NO markdown backticks or code fences).
-- Break it into 3 or 4 easy steps (Step 1, Step 2, Step 3, Step 4) with a simple emoji on each step title.
-- Under each step: 1 short sentence explaining it + a short, practical "Template:" or "Example:" line.
-- End with a quick 3-4 line copy-paste summary and finish with:
-  "Save this post for your next project, and hit Follow @codeandprompt for tomorrow's tip! 🚀"
-
-3. "image_prompt":
-Write a complete, ready-to-paste image generation prompt designed to be used WITH the user's uploaded reference photo.
-CRITICAL RULES FOR THE IMAGE PROMPT:
-- Start the prompt with: "Use the person from the uploaded reference photo, keeping their exact face, hairstyle, skin tone, and natural likeness."
-- Incorporate the exact Assigned Photo Scenario & Theme details above (pose, laptop/prop, clothing, setting, and lighting).
-- Include bold, eye-catching, click-worthy text placed cleanly in the open negative space (NEVER covering the person's face):
-  * A short, punchy MAIN HEADLINE in quotes (3 to 6 words max, e.g., "STOP WRITING BAD PROMPTS").
-  * A short SUBTITLE or CALLOUT BADGE in quotes (3 to 5 words max, e.g., "Full Guide in Comments 👇" or "3-Step Fix for Devs").
-  * Small subtle brand watermark in the bottom corner: "@codeandprompt".
-- Specify: 1:1 square aspect ratio, ultra-sharp focus, natural skin texture, clean typography with 100% accurate spelling, professional social media graphic composition.
-
-Output ONLY valid JSON matching this schema:
+Output ONLY valid JSON:
 {
-  "title": "Short Topic Title",
   "style_theme": "${chosenScene.name}",
-  "post_caption": "Full caption with \\n\\n line breaks",
-  "comment_content": "Full simple comment with \\n\\n line breaks",
-  "image_prompt": "Complete detailed prompt starting with reference photo instructions..."
+  "image_prompt": "Complete image prompt..."
 }
 `;
 
-    const completion = await client.chat.completions.create({
-      model: "openai/gpt-oss-120b",
-      messages: [
-        { role: "system", content: "You output strictly valid JSON with properly escaped newlines." },
-        { role: "user", content: prompt },
-      ],
-      response_format: { type: "json_object" },
-    });
+      const styleResult = await callGroqJson(
+        client,
+        "You are a sharp visual creative director. Return ONLY strictly valid JSON.",
+        stylePrompt,
+        0.8
+      );
 
-    const result = JSON.parse(completion.choices[0].message.content || "{}");
+      return NextResponse.json({
+        style_theme: styleResult.style_theme || chosenScene.name,
+        image_prompt: styleResult.image_prompt,
+        reference_photo: chosenFormat.referencePhoto,
+      });
+    }
+
+    // =========================================================
+    // FULL MODE — PASS 1: FORMAT-AWARE LEARNING POST WRITER
+    // =========================================================
+    const recentHistory = await getRecentHistoryAvoidList();
+    const historyBlock =
+      recentHistory.length > 0
+        ? `\nRECENTLY COVERED POST HOOKS (DO NOT USE SIMILAR HOOKS OR REPEAT THESE EXAMPLES):\n${recentHistory.map((h, i) => `${i + 1}. ${h}`).join("\n")}\n`
+        : "";
+
+    const writerPrompt = `
+You are a practical tech educator and friendly mentor writing for the Facebook page '${BRAND_CONFIG.pageName}'.
+Topic: "${safeTopic}"
+Assigned Post Format: "${chosenFormat.name}" (Goal: ${chosenFormat.goal})
+Assigned Photo Scenario & Theme: "${chosenScene.name}"
+Scene Direction: ${chosenScene.details}
+Assigned Facial Expression & Pose: ${chosenFormat.expressionDirection}
+${historyBlock}
+${chosenFormat.captionStructure}
+
+${GLOBAL_CAPTION_RULES}
+
+${IMAGE_PROMPT_RULES}
+FORMAT-SPECIFIC IMAGE HEADLINE GUIDE:
+${chosenFormat.imageHeadlineGuide}
+
+JSON FORMATTING RULE:
+Use single quotes (') instead of double quotes (") inside post_caption and image_prompt values, and use \\n\\n for line breaks so the JSON never breaks.
+
+Output ONLY valid JSON:
+{
+  "title": "Short Topic Title",
+  "post_format": "${chosenFormat.name}",
+  "style_theme": "${chosenScene.name}",
+  "post_caption": "Full standalone post caption with \\n\\n line breaks",
+  "image_prompt": "Complete image prompt..."
+}
+`;
+
+    const draft = await callGroqJson(
+      client,
+      "You are a clear, engaging tech educator who teaches students without using confusing code. Output strictly valid JSON with properly escaped newlines.",
+      writerPrompt,
+      0.75
+    );
+
+    // =========================================================
+    // FULL MODE — PASS 2: STUDENT CLARITY & EXPRESSION AUDITOR
+    // =========================================================
+    const auditorPrompt = `
+You are an experienced tech educator reviewing a Facebook post draft for '${BRAND_CONFIG.pageName}' before publishing.
+Assigned Post Format: "${chosenFormat.name}"
+Assigned Photo Scenario & Theme: "${chosenScene.name}"
+Assigned Facial Expression & Pose: ${chosenFormat.expressionDirection}
+
+REQUIRED FORMAT STRUCTURE:
+${chosenFormat.captionStructure}
+
+DRAFT JSON:
+${JSON.stringify(draft, null, 2)}
+
+${AUDITOR_RULES}
+
+JSON FORMATTING RULE:
+Use single quotes (') instead of double quotes (") inside post_caption and image_prompt values, and use \\n\\n for line breaks.
+
+Return ONLY the upgraded, strictly valid JSON with the exact same keys:
+{
+  "title": "...",
+  "post_format": "${chosenFormat.name}",
+  "style_theme": "${chosenScene.name}",
+  "post_caption": "...",
+  "image_prompt": "..."
+}
+`;
+
+    let finalResult = draft;
+
+    try {
+      const audited = await callGroqJson(
+        client,
+        "You are a sharp tech editor who eliminates confusing code and vague fluff so students actually learn something useful. Return ONLY strictly valid JSON.",
+        auditorPrompt,
+        0.4
+      );
+
+      if (audited.post_caption && audited.image_prompt) {
+        finalResult = audited;
+      }
+    } catch (auditErr) {
+      console.warn("Auditor pass skipped, returning draft:", auditErr);
+    }
+
     return NextResponse.json({
-      ...result,
-      style_theme: result.style_theme || chosenScene.name,
+      ...finalResult,
+      post_format: finalResult.post_format || chosenFormat.name,
+      style_theme: finalResult.style_theme || chosenScene.name,
+      reference_photo: chosenFormat.referencePhoto,
     });
   } catch (error: any) {
     console.error("Generate Error:", error);
-    return NextResponse.json({ error: error.message || "Failed to generate post" }, { status: 500 });
+    return NextResponse.json(
+      { error: error.message || "Failed to generate post" },
+      { status: 500 }
+    );
   }
 }

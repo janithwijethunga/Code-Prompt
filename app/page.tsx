@@ -53,10 +53,10 @@ export default function Dashboard() {
 
   const [imageFiles, setImageFiles] = useState<File[]>([]);
   const [imagePreviews, setImagePreviews] = useState<string[]>([]);
+  const [shareToInstagram, setShareToInstagram] = useState<boolean>(true);
   const [publishing, setPublishing] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
 
-  // Load recent Facebook performance metrics on mount
   const loadAnalytics = async () => {
     try {
       const res = await fetch("/api/analytics");
@@ -73,14 +73,12 @@ export default function Dashboard() {
     loadAnalytics();
   }, []);
 
-  // Revoke preview URLs on cleanup to prevent memory leaks
   useEffect(() => {
     return () => {
       imagePreviews.forEach((url) => URL.revokeObjectURL(url));
     };
   }, [imagePreviews]);
 
-  // 1. Fetch 5 Student-Friendly Zero-Code Topics
   const handleFetchTopics = async () => {
     setFetchingTopics(true);
     setStatus(null);
@@ -103,7 +101,6 @@ export default function Dashboard() {
     }
   };
 
-  // 2. Generate Full Post Caption & Image Prompt
   const handleGeneratePost = async (topicTitle: string) => {
     if (!topicTitle.trim()) return;
     setSelectedTopic(topicTitle);
@@ -129,7 +126,6 @@ export default function Dashboard() {
     }
   };
 
-  // 2b. Generate 3 Stronger A/B Hooks
   const handleGenerateHooks = async () => {
     if (!postData) return;
     setLoadingHooks(true);
@@ -154,7 +150,6 @@ export default function Dashboard() {
     }
   };
 
-  // Swap Line 1 of the caption with a selected hook
   const applyHook = (newHook: string) => {
     if (!postData) return;
     const lines = postData.post_caption.split("\n");
@@ -162,7 +157,6 @@ export default function Dashboard() {
     setPostData({ ...postData, post_caption: lines.join("\n") });
   };
 
-  // 2c. Swap ONLY Image Style & Prompt
   const handleChangeImageStyle = async () => {
     if (!postData) return;
     setChangingStyle(true);
@@ -191,7 +185,7 @@ export default function Dashboard() {
               image_prompt: data.image_prompt || prev.image_prompt,
               reference_photo: data.reference_photo || prev.reference_photo,
             }
-          : prev,
+          : prev
       );
     } catch (err: any) {
       setStatus(`❌ Style Change Error: ${err.message}`);
@@ -207,7 +201,6 @@ export default function Dashboard() {
     setTimeout(() => setCopiedPrompt(false), 2000);
   };
 
-  // Handle Single OR Multi-Image (Carousel) Selection
   const handleImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
     imagePreviews.forEach((url) => URL.revokeObjectURL(url));
@@ -215,11 +208,10 @@ export default function Dashboard() {
     setImagePreviews(files.map((f) => URL.createObjectURL(f)));
   };
 
-  // 3. Publish Immediately OR Save as Meta Business Suite Draft
   const handlePublish = async (publishMode: "publish" | "draft") => {
     if (!postData || imageFiles.length === 0) {
       setStatus(
-        "⚠️ Please generate a post and upload at least one image first.",
+        "⚠️ Please generate a post and upload at least one image first."
       );
       return;
     }
@@ -232,6 +224,7 @@ export default function Dashboard() {
       imageFiles.forEach((file) => formData.append("images", file));
       formData.append("caption", postData.post_caption);
       formData.append("publishMode", publishMode);
+      formData.append("shareToInstagram", String(shareToInstagram));
 
       const res = await fetch("/api/publish", {
         method: "POST",
@@ -246,11 +239,21 @@ export default function Dashboard() {
         data.imageCount > 1 ? `Carousel (${data.imageCount} slides)` : "Post";
       if (publishMode === "draft") {
         setStatus(
-          `📝 Saved ${typeLabel} as Facebook Draft! ID: ${data.postId} (Schedule in Meta Business Suite)`,
+          `📝 Saved ${typeLabel} as Facebook Draft! ID: ${data.postId} (Uploaded to Cloudinary)`
         );
+      } else if (data.igPostId) {
+        setStatus(
+          `✅ Published ${typeLabel} to Facebook (${data.postId}) & Instagram (${data.igPostId}) with AI Content = true!`
+        );
+        loadAnalytics();
+      } else if (data.igError) {
+        setStatus(
+          `⚠️ Published ${typeLabel} to Facebook (${data.postId}), but Instagram failed: ${data.igError}`
+        );
+        loadAnalytics();
       } else {
         setStatus(
-          `✅ Published ${typeLabel} to Facebook! Post ID: ${data.postId}`,
+          `✅ Published ${typeLabel} to Facebook! Post ID: ${data.postId}`
         );
         loadAnalytics();
       }
@@ -261,7 +264,6 @@ export default function Dashboard() {
     }
   };
 
-  // Live readability & "See More" cutoff metrics
   const captionText = postData?.post_caption || "";
   const firstLine = captionText.split("\n")[0] || "";
   const wordCount = captionText.trim()
@@ -280,12 +282,11 @@ export default function Dashboard() {
             Code & Prompt Studio
           </h1>
           <p className="text-xs text-gray-400 mt-1">
-            Student Learning Engine → 4:5 Portrait & Carousel Builder → Facebook
+            Student Learning Engine → Cloudinary Media → Facebook & Instagram
             Publisher
           </p>
         </div>
 
-        {/* Live Facebook Analytics Bar */}
         {analytics?.configured && analytics.totals && (
           <div className="flex flex-wrap items-center gap-3 bg-[#0F1422] border border-gray-800 px-4 py-2.5 rounded-xl text-xs">
             <span className="text-gray-400">
@@ -305,7 +306,6 @@ export default function Dashboard() {
       </header>
 
       <div className="max-w-6xl mx-auto space-y-6">
-        {/* Top Winner Banner */}
         {analytics?.topPost && analytics.topPost.score > 0 && (
           <div className="bg-[#0F1422] border border-emerald-500/20 rounded-xl px-4 py-3 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
@@ -321,7 +321,6 @@ export default function Dashboard() {
           </div>
         )}
 
-        {/* Step 1: Topic Radar */}
         <section className="bg-[#0F1422] p-6 rounded-xl border border-gray-800 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
@@ -394,19 +393,16 @@ export default function Dashboard() {
 
         {generatingPost && (
           <div className="p-10 text-center text-cyan-400 bg-[#0F1422] rounded-xl border border-gray-800 animate-pulse">
-            Writing scenario-first Facebook post and 4:5 portrait image
-            prompt...
+            Writing scenario-first post and 4:5 portrait image prompt...
           </div>
         )}
 
-        {/* Step 2 & 3: Review Copy, A/B Hooks, Image Prompt, Upload & Publish */}
         {postData && !generatingPost && (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-            {/* Left Column: Caption Editor + A/B Hook Picker + Mobile Cutoff Preview */}
             <div className="bg-[#0F1422] p-6 rounded-xl border border-gray-800 flex flex-col space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="text-xs font-semibold text-cyan-400">
-                  2. Full Facebook Post Caption
+                  2. Full Post Caption (FB + IG)
                 </label>
                 <div className="flex items-center gap-2">
                   {postData.post_format && (
@@ -424,7 +420,6 @@ export default function Dashboard() {
                 </div>
               </div>
 
-              {/* A/B Hook Options */}
               {hookOptions.length > 0 && (
                 <div className="space-y-1.5 bg-[#131826] p-3 rounded-lg border border-amber-500/30">
                   <p className="text-[11px] text-amber-300 font-semibold">
@@ -454,7 +449,6 @@ export default function Dashboard() {
                 className="w-full flex-1 bg-[#181F33] border border-gray-700 rounded-lg p-3.5 text-sm leading-relaxed text-gray-200 focus:outline-none focus:border-cyan-400"
               />
 
-              {/* Live Readability + Mobile "See More" Cutoff Checker */}
               <div className="bg-[#131826] border border-gray-800 rounded-lg p-3 space-y-2">
                 <div className="flex items-center justify-between text-[11px]">
                   <span className="text-gray-400">
@@ -485,7 +479,6 @@ export default function Dashboard() {
               </div>
             </div>
 
-            {/* Right Column: Image Prompt + Multi-Image Upload + Publish / Draft */}
             <div className="bg-[#0F1422] p-6 rounded-xl border border-gray-800 space-y-5">
               <div>
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
@@ -532,10 +525,9 @@ export default function Dashboard() {
                 />
               </div>
 
-              {/* Single OR Multi-Image Upload */}
               <div>
                 <label className="text-xs font-semibold text-cyan-400 block mb-1.5">
-                  4. Upload Image (Select 1 for 4:5 Post, or 2+ for Carousel)
+                  4. Upload Image (1 for Post, or 2+ for Carousel)
                 </label>
                 <input
                   type="file"
@@ -578,7 +570,29 @@ export default function Dashboard() {
                 )}
               </div>
 
-              {/* Publish Now OR Save as Draft */}
+              {/* Instagram + AI Content Toggle */}
+              <div className="flex items-center justify-between p-3.5 bg-[#131826] border border-gray-700 rounded-lg">
+                <div>
+                  <span className="text-sm font-semibold text-white flex items-center gap-2">
+                    📸 Share to Instagram (AI Content: ON)
+                  </span>
+                  <p className="text-xs text-gray-400">
+                    Uploads via Cloudinary & publishes with{" "}
+                    <code className="text-cyan-300">is_ai_generated: true</code>
+                    .
+                  </p>
+                </div>
+                <label className="relative inline-flex items-center cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={shareToInstagram}
+                    onChange={(e) => setShareToInstagram(e.target.checked)}
+                    className="sr-only peer"
+                  />
+                  <div className="w-11 h-6 bg-gray-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-cyan-500" />
+                </label>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <button
                   onClick={() => handlePublish("draft")}

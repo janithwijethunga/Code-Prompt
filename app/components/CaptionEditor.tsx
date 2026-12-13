@@ -1,13 +1,14 @@
 import type { HookOption } from "@/lib/types";
 
 const HOOK_LIMIT = 115;
-const WORD_LIMIT = 300;
+const WORD_LIMIT = 260;
 const PREVIEW_CHARS = 125;
 
 interface Props {
   caption: string;
   postFormat?: string;
   warnings?: string[];
+  factCheck?: string[];
   hookOptions: HookOption[];
   loadingHooks: boolean;
   onCaptionChange: (caption: string) => void;
@@ -19,6 +20,7 @@ export function CaptionEditor({
   caption,
   postFormat,
   warnings,
+  factCheck,
   hookOptions,
   loadingHooks,
   onCaptionChange,
@@ -56,6 +58,19 @@ export function CaptionEditor({
         <p className="text-[11px] text-amber-300 bg-amber-950/40 border border-amber-500/30 rounded px-2.5 py-1.5">
           ⚠️ Banned phrases still in the caption: {warnings.join(", ")}
         </p>
+      )}
+
+      {factCheck && factCheck.length > 0 && (
+        <details className="text-[11px] text-sky-200 bg-sky-950/40 border border-sky-500/30 rounded px-2.5 py-1.5">
+          <summary className="cursor-pointer font-semibold">
+            🔎 Check {factCheck.length} {factCheck.length === 1 ? "claim" : "claims"} before posting
+          </summary>
+          <ul className="list-disc pl-4 mt-1 space-y-0.5">
+            {factCheck.map((item, i) => (
+              <li key={i}>{item}</li>
+            ))}
+          </ul>
+        </details>
       )}
 
       {hookOptions.length > 0 && (

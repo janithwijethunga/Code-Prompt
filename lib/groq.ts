@@ -36,15 +36,21 @@ export function extractAndParseJson(raw: string): unknown {
 interface JsonCallOptions {
   temperature: number;
   presencePenalty?: number;
+  /** Room for the answer. gpt-oss also spends these tokens on its hidden reasoning, so keep it generous. */
   maxTokens?: number;
+  /** How hard reasoning models (gpt-oss) think before answering. Ignored for other models. */
+  reasoningEffort?: "low" | "medium" | "high";
 }
+
+// Only reasoning models accept reasoning_effort; other models would reject the request.
+const supportsReasoningEffort = (model: string) => model.includes("gpt-oss");
 
 /** Ask the model for a JSON object. Retries once without strict JSON mode if Groq rejects the output. */
 export async function callGroqJson(
   client: OpenAI,
   systemPrompt: string,
   userPrompt: string,
-  { temperature, presencePenalty, maxTokens = 4096 }: JsonCallOptions
+  { temperature, presencePenalty, maxTokens = 8192, reasoningEffort }: JsonCallOptions
 ): Promise<unknown> {
   const messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [
     { role: "system", content: systemPrompt },
@@ -55,6 +61,9 @@ export async function callGroqJson(
     temperature,
     max_tokens: maxTokens,
     ...(presencePenalty !== undefined ? { presence_penalty: presencePenalty } : {}),
+    ...(reasoningEffort && supportsReasoningEffort(BRAND_CONFIG.model)
+      ? { reasoning_effort: reasoningEffort }
+      : {}),
   };
 
   try {

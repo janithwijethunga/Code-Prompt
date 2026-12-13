@@ -1,9 +1,12 @@
 import { useState } from "react";
+import type { GraphicText } from "@/lib/types";
 
 interface Props {
   styleTheme: string;
   imagePrompt: string;
   referencePhoto?: string;
+  imageStyle: "person" | "card";
+  graphicText?: GraphicText;
   changingStyle: boolean;
   onChangeStyle: () => void;
   onPromptChange: (prompt: string) => void;
@@ -13,28 +16,34 @@ export function ImagePromptPanel({
   styleTheme,
   imagePrompt,
   referencePhoto,
+  imageStyle,
+  graphicText,
   changingStyle,
   onChangeStyle,
   onPromptChange,
 }: Props) {
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<"prompt" | "text" | null>(null);
 
-  const handleCopy = async () => {
-    if (!imagePrompt) return;
+  const copy = async (what: "prompt" | "text", text: string) => {
+    if (!text) return;
     try {
-      await navigator.clipboard.writeText(imagePrompt);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      await navigator.clipboard.writeText(text);
+      setCopied(what);
+      setTimeout(() => setCopied(null), 2000);
     } catch {
       // Clipboard can be blocked (non-HTTPS, permissions); the text is still selectable.
     }
   };
 
+  const graphicLines = graphicText
+    ? [graphicText.headline, graphicText.badge, ...graphicText.lines].filter(Boolean)
+    : [];
+
   return (
     <div>
       <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
         <label htmlFor="image-prompt" className="text-xs font-semibold text-cyan-400">
-          3. 4:5 Portrait Image Prompt
+          3. Image Prompt ({imageStyle === "card" ? "cheatsheet card" : "your photo"}, 4:5)
         </label>
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-[11px] font-mono bg-purple-900/60 text-purple-300 px-2 py-0.5 rounded border border-purple-500/30">
@@ -48,13 +57,30 @@ export function ImagePromptPanel({
             {changingStyle ? "Switching..." : "🎨 Change Style"}
           </button>
           <button
-            onClick={handleCopy}
+            onClick={() => copy("prompt", imagePrompt)}
             className="text-xs bg-gray-800 hover:bg-gray-700 border border-gray-600 px-2.5 py-1 rounded text-white cursor-pointer"
           >
-            {copied ? "✅ Copied!" : "📋 Copy Prompt"}
+            {copied === "prompt" ? "✅ Copied!" : "📋 Copy Prompt"}
           </button>
         </div>
       </div>
+
+      {graphicLines.length > 0 && (
+        <div className="text-[11px] bg-[#131826] border border-gray-700 rounded px-2.5 py-2 mb-2">
+          <div className="flex items-center justify-between mb-1">
+            <span className="text-gray-400">
+              Words on the image (if the AI misspells them, paste these into Canva):
+            </span>
+            <button
+              onClick={() => copy("text", graphicLines.join("\n"))}
+              className="text-[11px] text-cyan-300 hover:text-cyan-200 cursor-pointer"
+            >
+              {copied === "text" ? "✅ Copied" : "Copy text"}
+            </button>
+          </div>
+          <p className="font-mono text-gray-200 whitespace-pre-line">{graphicLines.join("\n")}</p>
+        </div>
+      )}
 
       {referencePhoto && (
         <p className="text-[11px] text-amber-300 bg-amber-950/40 border border-amber-500/30 rounded px-2.5 py-1.5 mb-2">

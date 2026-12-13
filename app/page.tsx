@@ -3,10 +3,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AnalyticsStats, TopPostBanner } from "@/app/components/AnalyticsSummary";
 import { CaptionEditor } from "@/app/components/CaptionEditor";
+import { GenerationSettings } from "@/app/components/GenerationSettings";
 import { ImagePromptPanel } from "@/app/components/ImagePromptPanel";
 import { PublishPanel } from "@/app/components/PublishPanel";
 import { TopicPicker } from "@/app/components/TopicPicker";
 import { postJson, requestJson } from "@/lib/apiClient";
+import { DEFAULT_OPTIONS, readOptions, type GenerationOptions } from "@/lib/contentRules";
 import { errorMessage } from "@/lib/errors";
 import type {
   AnalyticsData,
@@ -15,6 +17,8 @@ import type {
   SelectedImage,
   TopicItem,
 } from "@/lib/types";
+
+const SETTINGS_KEY = "codeprompt.settings";
 
 interface PublishResult {
   imageCount: number;
@@ -25,6 +29,7 @@ interface PublishResult {
 
 export default function Dashboard() {
   const [analytics, setAnalytics] = useState<AnalyticsData | null>(null);
+  const [settings, setSettings] = useState<GenerationOptions>(DEFAULT_OPTIONS);
 
   const [topics, setTopics] = useState<TopicItem[]>([]);
   const [fetchingTopics, setFetchingTopics] = useState(false);
@@ -69,6 +74,25 @@ export default function Dashboard() {
     };
   }, []);
 
+  // Remember the post settings in this browser.
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(SETTINGS_KEY);
+      if (saved) setSettings(readOptions(JSON.parse(saved)));
+    } catch {
+      // ignore unreadable settings
+    }
+  }, []);
+
+  const updateSettings = (next: GenerationOptions) => {
+    setSettings(next);
+    try {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
+    } catch {
+      // storage can be full or blocked; settings still apply for this visit
+    }
+  };
+
   const replaceImages = (files: File[]) => {
     setImages((prev) => {
       prev.forEach((img) => URL.revokeObjectURL(img.previewUrl));
@@ -82,6 +106,7 @@ export default function Dashboard() {
     try {
       const data = await postJson<{ topics: TopicItem[] }>("/api/topics", {
         excludeTopics: shownTopics.current.slice(-50),
+        options: settings,
       });
       setTopics(data.topics);
       shownTopics.current.push(...data.topics.map((t) => t.title));
@@ -92,7 +117,7 @@ export default function Dashboard() {
     }
   };
 
-  const handleGeneratePost = async (topicTitle: string) => {
+  const handleGeneratePost = async (topicTitle: string, topicFormat?: string) => {
     if (!topicTitle.trim() || generatingPost) return;
     setSelectedTopic(topicTitle);
     setGeneratingPost(true);
@@ -101,7 +126,13 @@ export default function Dashboard() {
     replaceImages([]); // images from the previous post don't belong to the new one
 
     try {
-      setPostData(await postJson<GeneratedPost>("/api/generate", { topic: topicTitle }));
+      setPostData(
+        await postJson<GeneratedPost>("/api/generate", {
+          topic: topicTitle,
+          // A format picked in the settings wins over the one suggested with the topic.
+          options: { ...settings, formatId: settings.formatId ?? topicFormat },
+        })
+      );
     } catch (err) {
       setStatus(`❌ Generation Error: ${errorMessage(err)}`);
     } finally {
@@ -117,6 +148,7 @@ export default function Dashboard() {
         topic: selectedTopic || postData.title,
         mode: "hooks_only",
         currentCaption: postData.post_caption,
+        options: settings,
       });
       setHookOptions(data.hooks);
     } catch (err) {
@@ -140,16 +172,19 @@ export default function Dashboard() {
     setChangingStyle(true);
     setStatus(null);
     try {
-      const data = await postJson<Pick<GeneratedPost, "style_theme" | "image_prompt" | "reference_photo">>(
+      const data = await postJson<Pick<GeneratedPost, "style_theme" | "image_style" | "image_prompt" | "reference_photo" | "graphic_text">>(
         "/api/generate",
         {
           topic: selectedTopic || postData.title,
           mode: "image_only",
           excludeStyle: postData.style_theme,
-          postFormat: postData.post_format, // keep the same format and reference photo
+          graphicText: postData.graphic_text, // keep the same words on the image
+          // Keep the post's format (and reference photo); use the image style picked in the settings.
+          options: { ...settings, formatId: postData.post_format_id },
         }
       );
-      setPostData((prev) => (prev ? { ...prev, ...data } : prev));
+      // reference_photo is left out for cheatsheet cards, so clear it explicitly.
+      setPostData((prev) => (prev ? { ...prev, ...data, reference_photo: data.reference_photo } : prev));
     } catch (err) {
       setStatus(`❌ Style Change Error: ${errorMessage(err)}`);
     } finally {
@@ -216,7 +251,7 @@ export default function Dashboard() {
             Code & Prompt Studio
           </h1>
           <p className="text-xs text-gray-400 mt-1">
-            Student Learning Engine → Cloudinary Media → Facebook & Instagram Publisher
+            AI prompts · dev tools · cheatsheets → Facebook & Instagram
           </p>
         </div>
         <AnalyticsStats analytics={analytics} />
@@ -224,6 +259,8 @@ export default function Dashboard() {
 
       <div className="max-w-6xl mx-auto space-y-6">
         <TopPostBanner analytics={analytics} />
+
+        <GenerationSettings settings={settings} onChange={updateSettings} />
 
         <TopicPicker
           topics={topics}
@@ -242,7 +279,7 @@ export default function Dashboard() {
 
         {generatingPost && (
           <div className="p-10 text-center text-cyan-400 bg-[#0F1422] rounded-xl border border-gray-800 animate-pulse">
-            Writing scenario-first post and 4:5 portrait image prompt...
+            Writing the post, checking its facts and drafting the image prompt...
           </div>
         )}
 
@@ -252,6 +289,7 @@ export default function Dashboard() {
               caption={postData.post_caption}
               postFormat={postData.post_format}
               warnings={postData.warnings}
+              factCheck={postData.fact_check}
               hookOptions={hookOptions}
               loadingHooks={loadingHooks}
               onCaptionChange={(post_caption) =>
@@ -266,6 +304,8 @@ export default function Dashboard() {
                 styleTheme={postData.style_theme}
                 imagePrompt={postData.image_prompt}
                 referencePhoto={postData.reference_photo}
+                imageStyle={postData.image_style}
+                graphicText={postData.graphic_text}
                 changingStyle={changingStyle}
                 onChangeStyle={handleChangeImageStyle}
                 onPromptChange={(image_prompt) =>

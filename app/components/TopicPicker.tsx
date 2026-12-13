@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { getPostFormat } from "@/lib/contentRules";
 import type { TopicItem } from "@/lib/types";
 
 interface Props {
@@ -7,7 +8,8 @@ interface Props {
   fetchingTopics: boolean;
   generatingPost: boolean;
   onFetchTopics: () => void;
-  onPickTopic: (title: string) => void;
+  /** format is the topic's suggested format id, when it has one. */
+  onPickTopic: (title: string, format?: string) => void;
 }
 
 export function TopicPicker({
@@ -25,10 +27,10 @@ export function TopicPicker({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h2 className="text-sm font-semibold text-cyan-400 uppercase tracking-wide">
-            1. Student Learning Topics
+            1. Post Ideas
           </h2>
           <p className="text-xs text-gray-400">
-            Scans live AI & student trends + avoids repeats from your Page history.
+            Practical ideas from this week's dev news, new tools and your settings. Skips what your Page already posted.
           </p>
         </div>
         <button
@@ -49,7 +51,7 @@ export function TopicPicker({
       >
         <input
           type="text"
-          placeholder="Or type a custom student topic..."
+          placeholder="Or type your own topic, e.g. '7 Git commands for undoing mistakes'"
           value={customTopic}
           maxLength={200}
           onChange={(e) => setCustomTopic(e.target.value)}
@@ -71,7 +73,7 @@ export function TopicPicker({
             <button
               type="button"
               key={t.id}
-              onClick={() => onPickTopic(t.title)}
+              onClick={() => onPickTopic(t.title, t.format)}
               disabled={generatingPost}
               className={`text-left p-4 rounded-lg border cursor-pointer transition-all disabled:cursor-wait ${
                 selectedTopic === t.title
@@ -82,6 +84,11 @@ export function TopicPicker({
               <span className="text-[10px] font-mono font-bold bg-purple-900/60 text-purple-300 px-2 py-0.5 rounded border border-purple-500/30">
                 {t.tag}
               </span>
+              {t.format && (
+                <span className="ml-1.5 text-[10px] font-mono text-cyan-300">
+                  {getPostFormat(t.format)?.name}
+                </span>
+              )}
               <h3 className="font-semibold text-sm text-white mt-2 mb-1">{t.title}</h3>
               <p className="text-xs text-gray-400">{t.summary}</p>
             </button>

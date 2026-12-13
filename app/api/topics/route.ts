@@ -1,5 +1,13 @@
 import { NextResponse } from "next/server";
-import { BRAND_CONFIG, TOPIC_RULES } from "@/lib/contentRules";
+import {
+  BRAND_CONFIG,
+  MODEL_SETTINGS,
+  PILLARS,
+  POST_FORMAT_IDS,
+  buildTopicRules,
+  readOptions,
+  type GenerationOptions,
+} from "@/lib/contentRules";
 import { callGroqJson, getGroqClient } from "@/lib/groq";
 import { getRecentPostSnippets } from "@/lib/meta";
 import { parseTopics } from "@/lib/validate";
@@ -7,6 +15,7 @@ import { errorMessage } from "@/lib/errors";
 
 const MAX_EXCLUDED = 50;
 const MAX_EXCLUDED_LENGTH = 200;
+const FEED_TIMEOUT = 5_000;
 
 function extractRssTitles(xml: string, limit: number): string[] {
   const titles: string[] = [];
@@ -25,108 +34,142 @@ function extractRssTitles(xml: string, limit: number): string[] {
   return titles;
 }
 
-async function getStudentTechTrends(): Promise<string[]> {
-  const trends: string[] = [];
+// Where to look for ideas, per audience. The headlines are only inspiration for the model.
+const NEWS_QUERY: Record<GenerationOptions["audience"], string> = {
+  devs: '("VS Code" OR "GitHub Copilot" OR "Claude Code" OR Cursor OR "developer tools" OR "ChatGPT prompts") when:7d',
+  students: '("AI tools" students OR "study with AI" OR "ChatGPT prompts") when:7d',
+};
+const DEVTO_TAGS: Record<GenerationOptions["audience"], string[]> = {
+  devs: ["productivity", "ai", "vscode"],
+  students: ["beginners", "ai"],
+};
 
-  try {
-    const rssRes = await fetch(
-      "https://news.google.com/rss/search?q=AI+tools+students+OR+learning+OR+study+when:7d&hl=en-US&gl=US&ceid=US:en",
-      { cache: "no-store", signal: AbortSignal.timeout(5_000) }
-    );
-    if (rssRes.ok) {
-      const xml = await rssRes.text();
-      for (const t of extractRssTitles(xml, 10)) {
-        trends.push(`[News] ${t}`);
-      }
-    }
-  } catch (err) {
-    console.warn("Google News RSS skipped:", err);
-  }
-
-  try {
-    const devRes = await fetch(
-      "https://dev.to/api/articles?tag=beginners&top=7&per_page=8",
-      { cache: "no-store", signal: AbortSignal.timeout(5_000) }
-    );
-    if (devRes.ok) {
-      const articles = await devRes.json();
-      for (const a of articles) {
-        if (a?.title) trends.push(`[Dev] ${a.title}`);
-      }
-    }
-  } catch (err) {
-    console.warn("Dev.to fetch skipped:", err);
-  }
-
-  return trends;
+async function fetchJson(url: string): Promise<unknown> {
+  const res = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(FEED_TIMEOUT) });
+  if (!res.ok) throw new Error(`${res.status} from ${new URL(url).host}`);
+  return res.json();
 }
 
-async function readExcludedTopics(req: Request): Promise<string[]> {
-  try {
-    const body: unknown = await req.json();
-    const list = (body as { excludeTopics?: unknown })?.excludeTopics;
-    if (!Array.isArray(list)) return [];
-    return list
-      .filter((t): t is string => typeof t === "string" && t.trim().length > 0)
-      .slice(0, MAX_EXCLUDED)
-      .map((t) => t.trim().slice(0, MAX_EXCLUDED_LENGTH));
-  } catch {
-    return []; // no body sent
+async function googleNews(audience: GenerationOptions["audience"]): Promise<string[]> {
+  const url = `https://news.google.com/rss/search?q=${encodeURIComponent(NEWS_QUERY[audience])}&hl=en-US&gl=US&ceid=US:en`;
+  const res = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(FEED_TIMEOUT) });
+  if (!res.ok) return [];
+  return extractRssTitles(await res.text(), 8).map((t) => `[News] ${t}`);
+}
+
+async function devTo(tag: string): Promise<string[]> {
+  const articles = await fetchJson(`https://dev.to/api/articles?tag=${encodeURIComponent(tag)}&top=7&per_page=6`);
+  if (!Array.isArray(articles)) return [];
+  return articles
+    .map((a) => (a as { title?: unknown })?.title)
+    .filter((t): t is string => typeof t === "string" && t.length > 0)
+    .map((t) => `[Dev.to #${tag}] ${t}`);
+}
+
+/** Popular "Show HN" launches from the last week: a good source of new dev tools. */
+async function showHackerNews(): Promise<string[]> {
+  const weekAgo = Math.floor(Date.now() / 1000) - 7 * 24 * 3600;
+  const data = await fetchJson(
+    `https://hn.algolia.com/api/v1/search?tags=show_hn&numericFilters=created_at_i>${weekAgo},points>80&hitsPerPage=8`
+  );
+  const hits = (data as { hits?: unknown })?.hits;
+  if (!Array.isArray(hits)) return [];
+  return hits
+    .map((h) => (h as { title?: unknown })?.title)
+    .filter((t): t is string => typeof t === "string" && t.length > 0)
+    .map((t) => `[New tool] ${t.replace(/^Show HN:\s*/i, "")}`);
+}
+
+async function getTrendIdeas(audience: GenerationOptions["audience"]): Promise<string[]> {
+  const sources = [
+    googleNews(audience),
+    ...DEVTO_TAGS[audience].map(devTo),
+    ...(audience === "devs" ? [showHackerNews()] : []),
+  ];
+  // Each source is optional: one failing doesn't stop the others.
+  const results = await Promise.allSettled(sources);
+  const seen = new Set<string>();
+  const ideas: string[] = [];
+  for (const r of results) {
+    if (r.status === "rejected") {
+      console.warn("Trend source skipped:", r.reason);
+      continue;
+    }
+    for (const idea of r.value) {
+      const key = idea.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        ideas.push(idea);
+      }
+    }
   }
+  return ideas.slice(0, 25);
+}
+
+interface TopicsRequest {
+  excludeTopics: string[];
+  options: GenerationOptions;
+}
+
+async function readRequest(req: Request): Promise<TopicsRequest> {
+  let body: unknown = {};
+  try {
+    body = await req.json();
+  } catch {
+    // no body sent: use defaults
+  }
+  const b = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
+  const list = Array.isArray(b.excludeTopics) ? b.excludeTopics : [];
+  return {
+    excludeTopics: list
+      .filter((t): t is string => typeof t === "string" && t.trim().length > 0)
+      .slice(-MAX_EXCLUDED)
+      .map((t) => t.trim().slice(0, MAX_EXCLUDED_LENGTH)),
+    options: readOptions(b.options),
+  };
 }
 
 export async function POST(req: Request) {
   try {
     const client = getGroqClient();
-    const previouslyShown = await readExcludedTopics(req);
+    const { excludeTopics, options } = await readRequest(req);
 
-    const [liveTrends, pastPosts] = await Promise.all([
-      getStudentTechTrends(),
+    const [trendIdeas, pastPosts] = await Promise.all([
+      getTrendIdeas(options.audience),
       getRecentPostSnippets(30, 2),
     ]);
 
-    const blocklist = [...pastPosts, ...previouslyShown];
+    const blocklist = [...pastPosts, ...excludeTopics];
 
     const trendsBlock =
-      liveTrends.length > 0
-        ? `\nLIVE HEADLINES INSPIRATION:\n${liveTrends.join("\n")}\n`
+      trendIdeas.length > 0
+        ? `\nTHIS WEEK'S HEADLINES (inspiration only, most should be ignored):\n${trendIdeas.join("\n")}\n`
         : "";
 
     const avoidBlock =
       blocklist.length > 0
-        ? `\nALREADY PUBLISHED OR RECENTLY SHOWN (DO NOT COVER THESE SUBJECTS, CONCEPTS, OR TOOLS AGAIN):\n${blocklist
+        ? `\nALREADY POSTED OR RECENTLY SHOWN (do not repeat these subjects, tools or angles):\n${blocklist
             .map((item, i) => `${i + 1}. ${item}`)
             .join("\n")}\n`
         : "";
 
     const raw = await callGroqJson(
       client,
-      `You are a curriculum director and tech strategist for '${BRAND_CONFIG.pageName}'. Your #1 priority is TOTAL TOPIC DIVERSITY. Every batch of topics must explore fresh subject matter that has NOT been covered recently. Output strictly valid JSON.`,
-      `Generate 5 zero-code student learning topics that cover COMPLETELY DIFFERENT concepts, tools, and skills from what we have already posted.
-${trendsBlock}${avoidBlock}
-${TOPIC_RULES}
-
-STRICT DIVERSITY RULE:
-- Check the ALREADY PUBLISHED list above. If a topic on that list is about "AI notes", DO NOT suggest another AI note-taking topic. If one is about "APIs", DO NOT suggest APIs again.
-- Brainstorm across different student disciplines:
-  * Hardware/Networking basics (e.g. How DNS works, Wi-Fi 7 vs 6, Cookies vs Cache)
-  * Career/Portfolio habits (e.g. GitHub profile README, tech resume red flags, cold outreach for internships)
-  * Free AI research & presentation tools (e.g. Gamma, Consensus, Perplexity, NotebookLM, Claude artifacts)
-  * Study psychology (e.g. Feynman technique with AI, active recall quizzes, spaced repetition)
-  * Cybersecurity & privacy basics (e.g. Password managers, 2FA, Phishing detection, VPNs)
-
+      `You are the content strategist for the Facebook page '${BRAND_CONFIG.pageName}', which posts ${BRAND_CONFIG.promise}. You pick practical, specific, save-worthy post ideas that fit the page and never repeat recent posts. Output strictly valid JSON.`,
+      `Suggest 5 post topics.
+${buildTopicRules(options)}${trendsBlock}${avoidBlock}
 Return ONLY valid JSON matching this schema:
 {
   "topics": [
     {
-      "id": "1",
-      "tag": "CAREER SKILLS",
-      "title": "Short punchy topic title",
-      "summary": "1-sentence explanation of the specific concept taught."
+      "pillar": "one of: ${Object.keys(PILLARS).join(", ")}",
+      "format": "one of: ${POST_FORMAT_IDS.join(", ")}",
+      "title": "The post's promise, under 70 characters",
+      "summary": "1 sentence: exactly what the reader gets (which prompts, commands, tools or steps)."
     }
   ]
 }`,
-      { temperature: 0.95, presencePenalty: 0.6 } // more exploration for fresh topics
+      MODEL_SETTINGS.topics
     );
 
     const topics = parseTopics(raw);

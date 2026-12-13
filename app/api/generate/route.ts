@@ -1,20 +1,33 @@
 import { NextResponse } from "next/server";
 import {
+  AUDIENCES,
   AUDITOR_RULES,
   BRAND_CONFIG,
-  GLOBAL_CAPTION_RULES,
-  IMAGE_PROMPT_RULES,
-  PERSONAL_BRAND_SCENES,
-  getPostFormatByName,
+  MODEL_SETTINGS,
+  TONES,
+  buildCaptionRules,
+  buildImagePromptRules,
   pickPostFormat,
-  pickRandomScene,
+  readOptions,
+  scenesFor,
+  type GenerationOptions,
+  type ImageStyleId,
+  type PhotoScene,
+  type PostFormat,
 } from "@/lib/contentRules";
 import { callGroqJson, getGroqClient } from "@/lib/groq";
 import { getRecentPostSnippets } from "@/lib/meta";
-import { findBannedPhrases, parseGeneratedPost, parseHooks } from "@/lib/validate";
+import {
+  findBannedPhrases,
+  parseGeneratedPost,
+  parseGraphicText,
+  parseHooks,
+  type PostFallback,
+} from "@/lib/validate";
 import { errorMessage } from "@/lib/errors";
+import type { GraphicText } from "@/lib/types";
 
-const DEFAULT_TOPIC = "5 Free AI Tools Every Student Should Use for Exams";
+const DEFAULT_TOPIC = "8 VS Code shortcuts that save an hour a week";
 const MAX_TOPIC_LENGTH = 200;
 const MAX_CAPTION_LENGTH = 5_000;
 
@@ -24,8 +37,9 @@ interface GenerateRequest {
   topic: string;
   mode: Mode;
   excludeStyle?: string;
-  postFormat?: string;
   currentCaption: string;
+  graphicText?: GraphicText;
+  options: GenerationOptions;
 }
 
 const asString = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
@@ -33,23 +47,40 @@ const asString = (v: unknown, max: number) => (typeof v === "string" ? v.trim().
 function readRequest(body: unknown): GenerateRequest {
   const b = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
   const mode: Mode = b.mode === "hooks_only" || b.mode === "image_only" ? b.mode : "full";
+  const options = readOptions(b.options);
+  // Older pages send the format's name as postFormat.
+  if (!options.formatId && typeof b.postFormat === "string") {
+    options.formatId = readOptions({ formatId: b.postFormat }).formatId;
+  }
   return {
     topic: asString(b.topic, MAX_TOPIC_LENGTH) || DEFAULT_TOPIC,
     mode,
     excludeStyle: asString(b.excludeStyle, 200) || undefined,
-    postFormat: asString(b.postFormat, 200) || undefined,
     currentCaption: asString(b.currentCaption, MAX_CAPTION_LENGTH),
+    graphicText: parseGraphicText(b.graphicText),
+    options,
   };
 }
 
-function pickDifferentScene(excludeStyle?: string) {
-  const pool = excludeStyle
-    ? PERSONAL_BRAND_SCENES.filter((s) => s.name !== excludeStyle)
-    : PERSONAL_BRAND_SCENES;
-
-  if (pool.length === 0) return pickRandomScene();
-  return pool[Math.floor(Math.random() * pool.length)];
+function pickDifferentScene(style: ImageStyleId, excludeStyle?: string): PhotoScene {
+  const all = scenesFor(style);
+  const pool = excludeStyle ? all.filter((s) => s.name !== excludeStyle) : all;
+  const list = pool.length > 0 ? pool : all;
+  return list[Math.floor(Math.random() * list.length)];
 }
+
+/** The scene or color theme, plus the expression only when a person is in the picture. */
+function visualBrief(style: ImageStyleId, format: PostFormat, scene: PhotoScene): string {
+  if (style === "card") {
+    return `Image style: cheatsheet card (no people)\nAssigned Color Theme: "${scene.name}"\nTheme Direction: ${scene.details}`;
+  }
+  return `Image style: personal-brand photo\nAssigned Photo Scenario: "${scene.name}"\nScene Direction: ${scene.details}\nAssigned Facial Expression & Pose: ${format.expressionDirection}`;
+}
+
+const GRAPHIC_TEXT_SCHEMA = `"graphic_text": { "headline": "2 to 5 words", "badge": "2 to 3 words", "lines": ["up to 5 short lines, each under 6 words"] }`;
+
+const JSON_RULE = `JSON FORMATTING RULE:
+Use single quotes (') instead of double quotes (") inside text values, and use \\n for line breaks so the JSON never breaks.`;
 
 const badGateway = (error: string) => NextResponse.json({ error }, { status: 502 });
 
@@ -63,47 +94,51 @@ export async function POST(req: Request) {
 
   try {
     const client = getGroqClient();
-    const safeTopic = input.topic;
-    const currentCaption = input.currentCaption;
-    // Keep the format the post already has (sent back by the page), so a style change
-    // can't switch to a different format and reference photo.
-    const chosenFormat = getPostFormatByName(input.postFormat) ?? pickPostFormat(safeTopic);
-    const chosenScene = pickDifferentScene(input.excludeStyle);
+    const { topic, currentCaption, options } = input;
+    const audience = AUDIENCES[options.audience];
+    // The format chosen on the page (or suggested with the topic) wins; otherwise match the topic's words.
+    const chosenFormat = pickPostFormat(topic, options.formatId);
+    const chosenScene = pickDifferentScene(options.imageStyle, input.excludeStyle);
 
     // =========================================================
-    // FAST MODE 1: GENERATE 3 ALTERNATIVE SCROLL-STOPPING HOOKS
+    // FAST MODE 1: 3 ALTERNATIVE HOOKS
     // =========================================================
     if (input.mode === "hooks_only") {
+      const recentHooks = await getRecentPostSnippets(10, 1);
       const hookPrompt = `
-Topic: "${safeTopic}"
+Page: '${BRAND_CONFIG.pageName}' (${BRAND_CONFIG.promise})
+Audience: ${audience.who}
+${TONES[options.tone].rules}
+Topic: "${topic}"
 Current Caption:
 ${currentCaption}
-
-Write 3 alternative Line-1 Facebook hooks designed to make a university student stop scrolling and tap 'See more'.
+${recentHooks.length > 0 ? `\nRECENT HOOKS ON THE PAGE (do not sound like these):\n${recentHooks.join("\n")}\n` : ""}
+Write 3 alternative first lines for this Facebook post that make the audience stop scrolling and tap 'See more'.
 STRICT RULES:
-- Each hook MUST be under 110 characters (fits before Facebook's mobile cutoff).
-- Put the student inside a vivid everyday moment (exam night, confusing lecture, wasted hours) + 1 emoji at the end.
-- Give 3 distinct angles:
-  1. Relatable Pain Scenario
-  2. Surprising Curiosity / Pattern Interrupt
-  3. Direct Mistake Callout
+- Each hook is under 110 characters and ends with 1 emoji.
+- Each is specific: a number, a tool name, a command or a concrete moment. No greetings, no 'Did you know'.
+- The hook must match what the caption actually delivers. Never promise more.
+- 3 distinct angles:
+  1. Pain: a moment the reader knows too well
+  2. Curiosity: a surprising fact or result
+  3. Mistake: something they're probably doing wrong
 - Use single quotes (') instead of double quotes inside values.
 
 Return ONLY valid JSON:
 {
   "hooks": [
-    { "angle": "Pain Scenario", "text": "..." },
+    { "angle": "Pain", "text": "..." },
     { "angle": "Curiosity", "text": "..." },
-    { "angle": "Mistake Callout", "text": "..." }
+    { "angle": "Mistake", "text": "..." }
   ]
 }
 `;
       const hooks = parseHooks(
         await callGroqJson(
           client,
-          "You are a viral social media copywriter for student tech education. Return ONLY strictly valid JSON.",
+          "You are a sharp social media copywriter for a developer education page. Return ONLY strictly valid JSON.",
           hookPrompt,
-          { temperature: 0.85 }
+          MODEL_SETTINGS.hooks
         )
       );
       if (hooks.length === 0) return badGateway("The AI didn't return any hooks. Try again.");
@@ -111,35 +146,35 @@ Return ONLY valid JSON:
     }
 
     // =========================================================
-    // FAST MODE 2: REGENERATE IMAGE STYLE & PROMPT ONLY
+    // FAST MODE 2: NEW IMAGE STYLE & PROMPT, SAME WORDS
     // =========================================================
     if (input.mode === "image_only") {
+      const graphicBlock = input.graphicText
+        ? `USE EXACTLY THESE WORDS ON THE IMAGE:\n${JSON.stringify(input.graphicText)}`
+        : `FORMAT-SPECIFIC IMAGE TEXT GUIDE:\n${chosenFormat.imageHeadlineGuide}`;
+
       const stylePrompt = `
-You are a creative director designing a personal-brand Facebook graphic prompt for '${BRAND_CONFIG.pageName}'.
-Topic: "${safeTopic}"
-Assigned Post Format: "${chosenFormat.name}"
-Assigned Photo Scenario & Theme: "${chosenScene.name}"
-Scene Direction: ${chosenScene.details}
-Assigned Facial Expression & Pose: ${chosenFormat.expressionDirection}
+You are a creative director writing an image-generator prompt for a Facebook graphic for '${BRAND_CONFIG.pageName}'.
+Topic: "${topic}"
+Post Format: "${chosenFormat.name}"
+${visualBrief(options.imageStyle, chosenFormat, chosenScene)}
 
-${IMAGE_PROMPT_RULES}
-FORMAT-SPECIFIC IMAGE HEADLINE GUIDE:
-${chosenFormat.imageHeadlineGuide}
+${buildImagePromptRules(options.imageStyle)}
+${graphicBlock}
 
-JSON FORMATTING RULE:
-Use single quotes (') instead of double quotes (") inside the image_prompt value.
+${JSON_RULE}
 
 Output ONLY valid JSON:
 {
-  "style_theme": "${chosenScene.name}",
-  "image_prompt": "Complete image prompt..."
+  "image_prompt": "Complete image prompt...",
+  ${GRAPHIC_TEXT_SCHEMA}
 }
 `;
       const styleResult = await callGroqJson(
         client,
         "You are a sharp visual creative director. Return ONLY strictly valid JSON.",
         stylePrompt,
-        { temperature: 0.8 }
+        MODEL_SETTINGS.image
       );
       const imagePrompt = (styleResult as { image_prompt?: unknown })?.image_prompt;
       if (typeof imagePrompt !== "string" || !imagePrompt.trim()) {
@@ -148,93 +183,110 @@ Output ONLY valid JSON:
 
       return NextResponse.json({
         style_theme: chosenScene.name,
+        image_style: options.imageStyle,
         image_prompt: imagePrompt.trim(),
-        reference_photo: chosenFormat.referencePhoto,
+        graphic_text:
+          input.graphicText ?? parseGraphicText((styleResult as { graphic_text?: unknown })?.graphic_text),
+        reference_photo: options.imageStyle === "person" ? chosenFormat.referencePhoto : undefined,
       });
     }
 
     // =========================================================
-    // FULL MODE — PASS 1: FORMAT-AWARE LEARNING POST WRITER
+    // FULL MODE, PASS 1: WRITER
     // =========================================================
-    const recentHistory = await getRecentPostSnippets(15, 1);
+    const recentHistory = await getRecentPostSnippets(15, 2);
     const historyBlock =
       recentHistory.length > 0
-        ? `\nRECENTLY COVERED POST HOOKS (DO NOT USE SIMILAR HOOKS OR REPEAT THESE EXAMPLES):\n${recentHistory.map((h, i) => `${i + 1}. ${h}`).join("\n")}\n`
+        ? `\nRECENT POSTS ON THE PAGE (do not reuse these hooks, examples, tools or angles):\n${recentHistory.map((h, i) => `${i + 1}. ${h}`).join("\n")}\n`
         : "";
 
     const writerPrompt = `
-You are a practical tech educator and friendly mentor writing for the Facebook page '${BRAND_CONFIG.pageName}'.
-Topic: "${safeTopic}"
-Assigned Post Format: "${chosenFormat.name}" (Goal: ${chosenFormat.goal})
-Assigned Photo Scenario & Theme: "${chosenScene.name}"
-Scene Direction: ${chosenScene.details}
-Assigned Facial Expression & Pose: ${chosenFormat.expressionDirection}
+You are writing a post for the Facebook page '${BRAND_CONFIG.pageName}', which shares ${BRAND_CONFIG.promise}.
+Audience: ${audience.who}
+Topic: "${topic}"
+Post Format: "${chosenFormat.name}" (Goal: ${chosenFormat.goal})
+${visualBrief(options.imageStyle, chosenFormat, chosenScene)}
 ${historyBlock}
 ${chosenFormat.captionStructure}
 
-${GLOBAL_CAPTION_RULES}
+${buildCaptionRules(options, chosenFormat)}
 
-${IMAGE_PROMPT_RULES}
-FORMAT-SPECIFIC IMAGE HEADLINE GUIDE:
+GRAPHIC TEXT (the words that go on the image):
 ${chosenFormat.imageHeadlineGuide}
 
-JSON FORMATTING RULE:
-Use single quotes (') instead of double quotes (") inside post_caption and image_prompt values, and use \\n\\n for line breaks so the JSON never breaks.
+${buildImagePromptRules(options.imageStyle)}
+
+${JSON_RULE}
 
 Output ONLY valid JSON:
 {
-  "title": "Short Topic Title",
-  "post_format": "${chosenFormat.name}",
-  "style_theme": "${chosenScene.name}",
-  "post_caption": "Full standalone post caption with \\n\\n line breaks",
-  "image_prompt": "Complete image prompt..."
+  "title": "Short topic title",
+  "post_caption": "Full standalone caption with \\n line breaks",
+  ${GRAPHIC_TEXT_SCHEMA},
+  "image_prompt": "Complete image prompt...",
+  "fact_check": ["claims the reader should double-check, e.g. a shortcut or a 'free' claim"]
 }
 `;
 
-    const fallback = {
-      title: safeTopic,
+    const fallback: PostFallback = {
+      title: topic,
       post_format: chosenFormat.name,
+      post_format_id: chosenFormat.id,
       style_theme: chosenScene.name,
+      image_style: options.imageStyle,
     };
 
     const draft = parseGeneratedPost(
       await callGroqJson(
         client,
-        "You are a clear, engaging tech educator who teaches students without using confusing code. Output strictly valid JSON with properly escaped newlines.",
+        "You are a practical developer educator who writes accurate, copy-paste-ready posts. Output strictly valid JSON with properly escaped newlines.",
         writerPrompt,
-        { temperature: 0.75 }
+        MODEL_SETTINGS.writer
       ),
       fallback
     );
     if (!draft) return badGateway("The AI returned an incomplete post. Try again.");
 
     // =========================================================
-    // FULL MODE — PASS 2: STUDENT CLARITY & EXPRESSION AUDITOR
+    // FULL MODE, PASS 2: FACT-CHECK & EDIT
     // =========================================================
     const auditorPrompt = `
-You are an experienced tech educator reviewing a Facebook post draft for '${BRAND_CONFIG.pageName}' before publishing.
-Assigned Post Format: "${chosenFormat.name}"
-Assigned Photo Scenario & Theme: "${chosenScene.name}"
-Assigned Facial Expression & Pose: ${chosenFormat.expressionDirection}
+You are a senior developer and editor checking a Facebook post for '${BRAND_CONFIG.pageName}' before it is published.
+Audience: ${audience.who}
+Post Format: "${chosenFormat.name}"
+${visualBrief(options.imageStyle, chosenFormat, chosenScene)}
 
 REQUIRED FORMAT STRUCTURE:
 ${chosenFormat.captionStructure}
 
+RULES THE POST MUST FOLLOW:
+${buildCaptionRules(options, chosenFormat)}
+${buildImagePromptRules(options.imageStyle)}
+
 DRAFT JSON:
-${JSON.stringify(draft, null, 2)}
+${JSON.stringify(
+  {
+    title: draft.title,
+    post_caption: draft.post_caption,
+    graphic_text: draft.graphic_text,
+    image_prompt: draft.image_prompt,
+    fact_check: draft.fact_check,
+  },
+  null,
+  2
+)}
 
 ${AUDITOR_RULES}
 
-JSON FORMATTING RULE:
-Use single quotes (') instead of double quotes (") inside post_caption and image_prompt values, and use \\n\\n for line breaks.
+${JSON_RULE}
 
-Return ONLY the upgraded, strictly valid JSON with the exact same keys:
+Return ONLY the corrected, strictly valid JSON with the same keys:
 {
   "title": "...",
-  "post_format": "${chosenFormat.name}",
-  "style_theme": "${chosenScene.name}",
   "post_caption": "...",
-  "image_prompt": "..."
+  ${GRAPHIC_TEXT_SCHEMA},
+  "image_prompt": "...",
+  "fact_check": ["..."]
 }
 `;
 
@@ -243,20 +295,26 @@ Return ONLY the upgraded, strictly valid JSON with the exact same keys:
       const audited = parseGeneratedPost(
         await callGroqJson(
           client,
-          "You are a sharp tech editor who eliminates confusing code and vague fluff so students actually learn something useful. Return ONLY strictly valid JSON.",
+          "You are a careful technical editor. Accuracy comes first: you fix or remove anything that isn't real or current. Return ONLY strictly valid JSON.",
           auditorPrompt,
-          { temperature: 0.4 }
+          MODEL_SETTINGS.auditor
         ),
         fallback
       );
-      if (audited) finalPost = audited;
+      if (audited) {
+        finalPost = {
+          ...audited,
+          graphic_text: audited.graphic_text ?? draft.graphic_text,
+          fact_check: audited.fact_check?.length ? audited.fact_check : draft.fact_check,
+        };
+      }
     } catch (auditErr) {
       console.warn("Auditor pass skipped, returning draft:", auditErr);
     }
 
     return NextResponse.json({
       ...finalPost,
-      reference_photo: chosenFormat.referencePhoto,
+      reference_photo: options.imageStyle === "person" ? chosenFormat.referencePhoto : undefined,
       warnings: findBannedPhrases(finalPost.post_caption),
     });
   } catch (error) {

@@ -1,72 +1,94 @@
 import { NextResponse } from "next/server";
-import { BRAND_CONFIG } from "@/lib/contentRules";
-import { isCloudinaryConfigured, uploadFileToCloudinary } from "@/lib/cloudinary";
+import {
+  deleteFromCloudinary,
+  isCloudinaryConfigured,
+  uploadAllToCloudinary,
+} from "@/lib/cloudinary";
+import { GraphApiError, getPageCredentials, graphGet, graphPost } from "@/lib/meta";
+import { errorMessage } from "@/lib/errors";
+
+// Instagram processing can take a while. Raise this if your host allows it.
+export const maxDuration = 60;
+
+const MAX_IMAGES = 10; // Facebook and Instagram carousels both cap at 10
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024; // Instagram's limit is 8 MB
+const ALLOWED_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+const MAX_CAPTION_INSTAGRAM = 2_200;
+const MAX_CAPTION_FACEBOOK = 63_206;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const badRequest = (error: string) => NextResponse.json({ error }, { status: 400 });
+
+// ---------------------------------------------------------------- Instagram
 
 async function createIgMediaContainer(
-  apiVer: string,
   igUserId: string,
   igToken: string,
   params: Record<string, string>
 ): Promise<string> {
-  const payload = { ...params, access_token: igToken };
+  try {
+    const { id } = await graphPost<{ id: string }>(`${igUserId}/media`, igToken, params);
+    return id;
+  } catch (err) {
+    // Retry without `is_ai_generated` only when the API rejected that parameter,
+    // not on every error (rate limits, bad image URL, ...).
+    const rejectedFlag =
+      err instanceof GraphApiError &&
+      "is_ai_generated" in params &&
+      (err.code === 100 || /is_ai_generated/i.test(err.message));
+    if (!rejectedFlag) throw err;
 
-  const res = await fetch(`https://graph.facebook.com/${apiVer}/${igUserId}/media`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  let data = await res.json();
+    const withoutAiFlag = { ...params };
+    delete withoutAiFlag.is_ai_generated;
+    const { id } = await graphPost<{ id: string }>(`${igUserId}/media`, igToken, withoutAiFlag);
+    return id;
+  }
+}
 
-  // Fallback if the current Graph API version rejects `is_ai_generated` on /media
-  if (data.error && "is_ai_generated" in payload) {
-    const { is_ai_generated: _ignored, ...withoutAiFlag } = payload;
-    const retryRes = await fetch(`https://graph.facebook.com/${apiVer}/${igUserId}/media`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(withoutAiFlag),
+/** Poll a container until Instagram has finished processing it, instead of guessing with sleep(). */
+async function waitForIgContainer(containerId: string, igToken: string, timeoutMs = 40_000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const { status_code } = await graphGet<{ status_code?: string }>(containerId, igToken, {
+      fields: "status_code",
     });
-    data = await retryRes.json();
+    if (status_code === "FINISHED") return;
+    if (status_code === "ERROR" || status_code === "EXPIRED") {
+      throw new Error(`Instagram could not process the image (${status_code}).`);
+    }
+    if (Date.now() > deadline) throw new Error("Instagram took too long to process the image.");
+    await sleep(1500);
   }
-
-  if (data.error || !data.id) {
-    throw new Error(data.error?.message || "Failed to create Instagram media container");
-  }
-
-  return data.id;
 }
 
 async function publishToInstagram(
-  apiVer: string,
   igUserId: string,
   igToken: string,
-  igUrls: string[],
+  imageUrls: string[],
   caption: string
-): Promise<{ igPostId: string }> {
+): Promise<string> {
   let creationId: string;
 
-  if (igUrls.length === 1) {
-    creationId = await createIgMediaContainer(apiVer, igUserId, igToken, {
-      image_url: igUrls[0],
+  if (imageUrls.length === 1) {
+    creationId = await createIgMediaContainer(igUserId, igToken, {
+      image_url: imageUrls[0],
       caption,
       is_ai_generated: "true",
     });
   } else {
     const childIds: string[] = [];
-    for (const url of igUrls) {
-      const childId = await createIgMediaContainer(apiVer, igUserId, igToken, {
-        image_url: url,
-        is_carousel_item: "true",
-        is_ai_generated: "true",
-      });
-      childIds.push(childId);
+    for (const url of imageUrls) {
+      childIds.push(
+        await createIgMediaContainer(igUserId, igToken, {
+          image_url: url,
+          is_carousel_item: "true",
+          is_ai_generated: "true",
+        })
+      );
     }
+    await Promise.all(childIds.map((id) => waitForIgContainer(id, igToken)));
 
-    // Brief pause so child containers finish processing before creating parent carousel
-    await sleep(2000);
-
-    creationId = await createIgMediaContainer(apiVer, igUserId, igToken, {
+    creationId = await createIgMediaContainer(igUserId, igToken, {
       media_type: "CAROUSEL",
       children: childIds.join(","),
       caption,
@@ -74,187 +96,170 @@ async function publishToInstagram(
     });
   }
 
-  await sleep(1500);
+  await waitForIgContainer(creationId, igToken);
 
-  const publishRes = await fetch(
-    `https://graph.facebook.com/${apiVer}/${igUserId}/media_publish`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        creation_id: creationId,
-        access_token: igToken,
-      }),
-    }
-  );
-  const publishData = await publishRes.json();
-
-  if (publishData.error || !publishData.id) {
-    throw new Error(publishData.error?.message || "Failed to publish Instagram container");
-  }
-
-  return { igPostId: publishData.id };
+  const { id } = await graphPost<{ id: string }>(`${igUserId}/media_publish`, igToken, {
+    creation_id: creationId,
+  });
+  return id;
 }
 
-export async function POST(req: Request) {
-  try {
-    const formDataIn = await req.formData();
-    const images = formDataIn.getAll("images") as File[];
-    const caption = (formDataIn.get("caption") as string) || "";
-    const publishMode = (formDataIn.get("publishMode") as string) || "publish"; // "publish" | "draft"
-    const shareToInstagram =
-      (formDataIn.get("shareToInstagram") as string) !== "false";
+// ----------------------------------------------------------------- Facebook
 
-    const pageId = process.env.FB_PAGE_ID?.trim();
-    const token = process.env.FB_PAGE_ACCESS_TOKEN?.trim();
-
-    if (!pageId || !token) {
-      return NextResponse.json(
-        { error: "Missing FB_PAGE_ID or FB_PAGE_ACCESS_TOKEN in .env.local" },
-        { status: 500 }
-      );
-    }
-
-    const validImages = images.filter((f) => f && f.size > 0);
-    if (validImages.length === 0) {
-      return NextResponse.json(
-        { error: "Please upload at least one image before publishing." },
-        { status: 400 }
-      );
-    }
-
-    if (!isCloudinaryConfigured()) {
-      return NextResponse.json(
-        {
-          error:
-            "Missing Cloudinary credentials (CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET) in .env.local",
-        },
-        { status: 500 }
-      );
-    }
-
-    // 1. Upload all images to Cloudinary
-    const cloudinaryUploads = await Promise.all(
-      validImages.map((img) => uploadFileToCloudinary(img))
-    );
-    const cloudinaryUrls = cloudinaryUploads.map((u) => u.url);
-    const igUrls = cloudinaryUploads.map((u) => u.igUrl);
-
-    const isDraft = publishMode === "draft";
-    const apiVersion = BRAND_CONFIG?.metaApiVersion || "v26.0";
-    const apiBase = `https://graph.facebook.com/${apiVersion}/${pageId}`;
-
-    let fbPostId = "";
-
-    // 2. Publish to Facebook (Single Photo vs Carousel)
-    if (validImages.length === 1) {
-      const fbForm = new FormData();
-      fbForm.append("access_token", token);
-      fbForm.append("caption", caption);
-      fbForm.append("url", cloudinaryUrls[0]);
-      fbForm.append("is_ai_generated", "true");
-      fbForm.append("published", isDraft ? "false" : "true");
-
-      if (isDraft) {
-        fbForm.append("unpublished_content_type", "DRAFT");
-      }
-
-      const fbRes = await fetch(`${apiBase}/photos`, {
-        method: "POST",
-        body: fbForm,
-      });
-
-      const resData = await fbRes.json();
-      if (resData.error) {
-        return NextResponse.json({ error: resData.error.message }, { status: 400 });
-      }
-      fbPostId = resData.post_id || resData.id;
-    } else {
-      const uploadedMediaIds: string[] = [];
-
-      for (const img of validImages) {
-        const uploadForm = new FormData();
-        uploadForm.append("access_token", token);
-        uploadForm.append("source", img, img.name || "slide.png");
-        uploadForm.append("published", "false");
-        uploadForm.append("temporary", "true");
-
-        const uploadRes = await fetch(`${apiBase}/photos`, {
-          method: "POST",
-          body: uploadForm,
-        });
-        const uploadData = await uploadRes.json();
-        if (uploadData.error || !uploadData.id) {
-          return NextResponse.json(
-            { error: uploadData.error?.message || "Failed uploading carousel slide." },
-            { status: 400 }
-          );
-        }
-        uploadedMediaIds.push(uploadData.id);
-      }
-
-      const feedPayload: Record<string, any> = {
-        access_token: token,
-        message: caption,
-        published: !isDraft,
-        is_ai_generated: true,
-        attached_media: uploadedMediaIds.map((id) => ({ media_fbid: id })),
-      };
-
-      if (isDraft) {
-        feedPayload.unpublished_content_type = "DRAFT";
-      }
-
-      const feedRes = await fetch(`${apiBase}/feed`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(feedPayload),
-      });
-
-      const feedData = await feedRes.json();
-      if (feedData.error) {
-        return NextResponse.json({ error: feedData.error.message }, { status: 400 });
-      }
-      fbPostId = feedData.id;
-    }
-
-    // 3. Also share to Instagram with AI content = true when publishing live
-    let igPostId: string | null = null;
-    let igError: string | null = null;
-
-    const igUserId = process.env.IG_USER_ID?.trim();
-    const igToken = process.env.IG_ACCESS_TOKEN?.trim();
-
-    if (!isDraft && shareToInstagram && igUserId && igToken) {
-      try {
-        const igResult = await publishToInstagram(
-          apiVersion,
-          igUserId,
-          igToken,
-          igUrls,
-          caption
-        );
-        igPostId = igResult.igPostId;
-      } catch (err: any) {
-        igError = err.message || "Instagram publish failed";
-        console.error("Instagram Publish Error:", err);
-      }
-    }
-
-    return NextResponse.json({
-      success: true,
-      mode: publishMode,
-      imageCount: validImages.length,
-      postId: fbPostId,
-      igPostId,
-      igError,
-      cloudinaryUrls,
+async function publishToFacebook(
+  pageId: string,
+  token: string,
+  imageUrls: string[],
+  caption: string,
+  isDraft: boolean
+): Promise<string> {
+  if (imageUrls.length === 1) {
+    const data = await graphPost<{ id: string; post_id?: string }>(`${pageId}/photos`, token, {
+      caption,
+      url: imageUrls[0],
+      is_ai_generated: true,
+      published: !isDraft,
+      ...(isDraft ? { unpublished_content_type: "DRAFT" } : {}),
     });
-  } catch (error: any) {
-    console.error("Publish Error:", error);
+    return data.post_id || data.id;
+  }
+
+  // Carousel: attach the images Cloudinary already hosts, instead of uploading the bytes again.
+  const mediaIds: string[] = [];
+  for (const url of imageUrls) {
+    const { id } = await graphPost<{ id: string }>(`${pageId}/photos`, token, {
+      url,
+      published: false,
+      temporary: true,
+    });
+    mediaIds.push(id);
+  }
+
+  const { id } = await graphPost<{ id: string }>(`${pageId}/feed`, token, {
+    message: caption,
+    published: !isDraft,
+    is_ai_generated: true,
+    attached_media: mediaIds.map((media_fbid) => ({ media_fbid })),
+    ...(isDraft ? { unpublished_content_type: "DRAFT" } : {}),
+  });
+  return id;
+}
+
+// -------------------------------------------------------------------- Route
+
+export async function POST(req: Request) {
+  let formDataIn: FormData;
+  try {
+    formDataIn = await req.formData();
+  } catch {
+    return badRequest("Expected a multipart form upload.");
+  }
+
+  const images = formDataIn
+    .getAll("images")
+    .filter((f): f is File => f instanceof File && f.size > 0);
+  const captionValue = formDataIn.get("caption");
+  const caption = typeof captionValue === "string" ? captionValue.trim() : "";
+  const publishMode = formDataIn.get("publishMode") === "draft" ? "draft" : "publish";
+  const isDraft = publishMode === "draft";
+  const shareToInstagram = formDataIn.get("shareToInstagram") !== "false";
+
+  // ---- Validate before touching any external service
+  if (images.length === 0) return badRequest("Please upload at least one image before publishing.");
+  if (images.length > MAX_IMAGES) return badRequest(`You can upload at most ${MAX_IMAGES} images.`);
+  for (const img of images) {
+    if (!ALLOWED_TYPES.has(img.type)) {
+      return badRequest(`"${img.name}" is not a JPEG, PNG or WebP image.`);
+    }
+    if (img.size > MAX_IMAGE_BYTES) {
+      return badRequest(`"${img.name}" is larger than ${MAX_IMAGE_BYTES / 1024 / 1024} MB.`);
+    }
+  }
+  if (!caption) return badRequest("The caption is empty.");
+
+  const igUserId = process.env.IG_USER_ID?.trim();
+  const igToken = process.env.IG_ACCESS_TOKEN?.trim();
+  const willPostToInstagram = !isDraft && shareToInstagram && Boolean(igUserId && igToken);
+
+  const captionLimit = willPostToInstagram ? MAX_CAPTION_INSTAGRAM : MAX_CAPTION_FACEBOOK;
+  if (caption.length > captionLimit) {
+    return badRequest(
+      `The caption is ${caption.length} characters; the limit is ${captionLimit}` +
+        (willPostToInstagram ? " for Instagram." : ".")
+    );
+  }
+
+  const creds = getPageCredentials();
+  if (!creds) {
     return NextResponse.json(
-      { error: error.message || "Failed to publish" },
+      { error: "Missing FB_PAGE_ID or FB_PAGE_ACCESS_TOKEN in .env.local" },
       { status: 500 }
     );
   }
+  if (!isCloudinaryConfigured()) {
+    return NextResponse.json(
+      {
+        error:
+          "Missing Cloudinary credentials (CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET) in .env.local",
+      },
+      { status: 500 }
+    );
+  }
+
+  // 1. Upload to Cloudinary (cleans up after itself if any upload fails)
+  let uploads;
+  try {
+    uploads = await uploadAllToCloudinary(images);
+  } catch (err) {
+    console.error("Cloudinary Error:", err);
+    return NextResponse.json(
+      { error: `Image upload failed: ${errorMessage(err)}` },
+      { status: 502 }
+    );
+  }
+
+  // Facebook may not accept WebP, so send the JPEG version for anything but JPEG/PNG.
+  const fbUrls = uploads.map((u, i) =>
+    images[i].type === "image/webp" ? u.jpegUrl : u.url
+  );
+
+  // 2. Facebook. If it fails, remove the Cloudinary copies so nothing is left behind.
+  let postId: string;
+  try {
+    postId = await publishToFacebook(creds.pageId, creds.token, fbUrls, caption, isDraft);
+  } catch (err) {
+    console.error("Facebook Publish Error:", err);
+    await deleteFromCloudinary(uploads.map((u) => u.publicId));
+    return NextResponse.json(
+      { error: `Facebook: ${errorMessage(err, "Failed to publish")}` },
+      { status: 502 }
+    );
+  }
+
+  // 3. Instagram (live posts only). A failure here doesn't undo the Facebook post.
+  let igPostId: string | null = null;
+  let igError: string | null = null;
+  if (willPostToInstagram && igUserId && igToken) {
+    try {
+      igPostId = await publishToInstagram(
+        igUserId,
+        igToken,
+        uploads.map((u) => u.jpegUrl),
+        caption
+      );
+    } catch (err) {
+      igError = errorMessage(err, "Instagram publish failed");
+      console.error("Instagram Publish Error:", err);
+    }
+  }
+
+  return NextResponse.json({
+    success: true,
+    mode: publishMode,
+    imageCount: images.length,
+    postId,
+    igPostId,
+    igError,
+    cloudinaryUrls: uploads.map((u) => u.url),
+  });
 }

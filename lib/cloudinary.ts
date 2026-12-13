@@ -1,4 +1,4 @@
-import { v2 as cloudinary } from "cloudinary";
+import { v2 as cloudinary, type UploadApiResponse } from "cloudinary";
 
 cloudinary.config({
   cloud_name: process.env.CLOUDINARY_CLOUD_NAME?.trim(),
@@ -14,19 +14,23 @@ export function isCloudinaryConfigured(): boolean {
   );
 }
 
+export interface UploadedImage {
+  /** Original format, as uploaded. */
+  url: string;
+  /** Same image delivered as JPEG (Instagram only accepts JPEG). */
+  jpegUrl: string;
+  publicId: string;
+}
+
 export async function uploadFileToCloudinary(
   file: File,
   folder = "code-and-prompt"
-): Promise<{ url: string; igUrl: string; publicId: string }> {
-  const arrayBuffer = await file.arrayBuffer();
-  const buffer = Buffer.from(arrayBuffer);
+): Promise<UploadedImage> {
+  const buffer = Buffer.from(await file.arrayBuffer());
 
-  const result = await new Promise<any>((resolve, reject) => {
+  const result = await new Promise<UploadApiResponse>((resolve, reject) => {
     const stream = cloudinary.uploader.upload_stream(
-      {
-        folder,
-        resource_type: "image",
-      },
+      { folder, resource_type: "image" },
       (error, uploadResult) => {
         if (error || !uploadResult) {
           reject(error || new Error("Cloudinary upload returned empty result"));
@@ -38,15 +42,32 @@ export async function uploadFileToCloudinary(
     stream.end(buffer);
   });
 
-  // Instagram Graph API expects JPEG; inserting f_jpg,q_auto delivers a JPEG URL automatically
-  const igUrl =
-    typeof result.secure_url === "string"
-      ? result.secure_url.replace("/image/upload/", "/image/upload/f_jpg,q_auto/")
-      : result.secure_url;
-
   return {
     url: result.secure_url,
-    igUrl,
+    jpegUrl: result.secure_url.replace("/image/upload/", "/image/upload/f_jpg,q_auto/"),
     publicId: result.public_id,
   };
+}
+
+/** Upload several files; if any fails, delete the ones that did upload and rethrow. */
+export async function uploadAllToCloudinary(files: File[]): Promise<UploadedImage[]> {
+  const results = await Promise.allSettled(files.map((f) => uploadFileToCloudinary(f)));
+  const uploaded = results.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+  const failed = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
+
+  if (failed) {
+    await deleteFromCloudinary(uploaded.map((u) => u.publicId));
+    throw failed.reason;
+  }
+  return uploaded;
+}
+
+/** Best-effort cleanup; never throws. */
+export async function deleteFromCloudinary(publicIds: string[]): Promise<void> {
+  const results = await Promise.allSettled(
+    publicIds.map((id) => cloudinary.uploader.destroy(id))
+  );
+  results.forEach((r, i) => {
+    if (r.status === "rejected") console.warn(`Could not delete ${publicIds[i]} from Cloudinary`, r.reason);
+  });
 }

@@ -1,0 +1,106 @@
+import type { HookOption } from "@/lib/types";
+
+const HOOK_LIMIT = 115;
+const WORD_LIMIT = 300;
+const PREVIEW_CHARS = 125;
+
+interface Props {
+  caption: string;
+  postFormat?: string;
+  warnings?: string[];
+  hookOptions: HookOption[];
+  loadingHooks: boolean;
+  onCaptionChange: (caption: string) => void;
+  onGenerateHooks: () => void;
+  onApplyHook: (hook: string) => void;
+}
+
+export function CaptionEditor({
+  caption,
+  postFormat,
+  warnings,
+  hookOptions,
+  loadingHooks,
+  onCaptionChange,
+  onGenerateHooks,
+  onApplyHook,
+}: Props) {
+  const firstLine = caption.split("\n")[0] || "";
+  const wordCount = caption.trim() ? caption.trim().split(/\s+/).length : 0;
+  const preview =
+    caption.length > PREVIEW_CHARS ? `${caption.slice(0, PREVIEW_CHARS).trim()}... See more` : caption;
+
+  return (
+    <div className="bg-[#0F1422] p-6 rounded-xl border border-gray-800 flex flex-col space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <label htmlFor="caption" className="text-xs font-semibold text-cyan-400">
+          2. Full Post Caption (FB + IG)
+        </label>
+        <div className="flex items-center gap-2">
+          {postFormat && (
+            <span className="text-[11px] font-mono bg-cyan-900/50 text-cyan-300 px-2 py-0.5 rounded border border-cyan-500/30">
+              {postFormat}
+            </span>
+          )}
+          <button
+            onClick={onGenerateHooks}
+            disabled={loadingHooks}
+            className="text-xs bg-amber-600/80 hover:bg-amber-500 text-white px-2.5 py-1 rounded cursor-pointer disabled:opacity-50"
+          >
+            {loadingHooks ? "Writing..." : "⚡ 3 Stronger Hooks"}
+          </button>
+        </div>
+      </div>
+
+      {warnings && warnings.length > 0 && (
+        <p className="text-[11px] text-amber-300 bg-amber-950/40 border border-amber-500/30 rounded px-2.5 py-1.5">
+          ⚠️ Banned phrases still in the caption: {warnings.join(", ")}
+        </p>
+      )}
+
+      {hookOptions.length > 0 && (
+        <div className="space-y-1.5 bg-[#131826] p-3 rounded-lg border border-amber-500/30">
+          <p className="text-[11px] text-amber-300 font-semibold">Click any hook to replace Line 1:</p>
+          {hookOptions.map((h, i) => (
+            <button
+              key={i}
+              onClick={() => onApplyHook(h.text)}
+              className="w-full text-left text-xs p-2 rounded bg-[#181F33] hover:bg-[#222C47] border border-gray-700 transition-all cursor-pointer"
+            >
+              <span className="text-[10px] font-mono text-amber-400 mr-2">[{h.angle}]</span>
+              <span className="text-gray-200">{h.text}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      <textarea
+        id="caption"
+        rows={20}
+        value={caption}
+        onChange={(e) => onCaptionChange(e.target.value)}
+        className="w-full flex-1 bg-[#181F33] border border-gray-700 rounded-lg p-3.5 text-sm leading-relaxed text-gray-200 focus:outline-none focus:border-cyan-400"
+      />
+
+      <div className="bg-[#131826] border border-gray-800 rounded-lg p-3 space-y-2">
+        <div className="flex items-center justify-between text-[11px]">
+          <span className="text-gray-400">📱 Mobile Feed Cutoff Preview:</span>
+          <div className="flex gap-3 font-mono">
+            <span className={firstLine.length <= HOOK_LIMIT ? "text-emerald-400" : "text-amber-400"}>
+              Hook: {firstLine.length} chars
+            </span>
+            <span className={wordCount <= WORD_LIMIT ? "text-emerald-400" : "text-amber-400"}>
+              {wordCount} words
+            </span>
+            <span className={caption.length <= 2200 ? "text-emerald-400" : "text-red-400"}>
+              {caption.length}/2200 IG
+            </span>
+          </div>
+        </div>
+        <p className="text-xs text-gray-300 whitespace-pre-line border-l-2 border-cyan-500 pl-2.5">
+          {preview}
+        </p>
+      </div>
+    </div>
+  );
+}

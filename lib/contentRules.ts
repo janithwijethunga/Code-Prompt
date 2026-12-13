@@ -289,3 +289,7 @@ export const PERSONAL_BRAND_SCENES: PhotoScene[] = [
 export function pickRandomScene(): PhotoScene {
   return PERSONAL_BRAND_SCENES[Math.floor(Math.random() * PERSONAL_BRAND_SCENES.length)];
 }
+
+export function getPostFormatByName(name?: string): PostFormat | undefined {
+  return name ? POST_FORMATS.find((f) => f.name === name) : undefined;
+}

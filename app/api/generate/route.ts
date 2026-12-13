@@ -1,77 +1,45 @@
 import { NextResponse } from "next/server";
-import OpenAI from "openai";
 import {
   AUDITOR_RULES,
   BRAND_CONFIG,
   GLOBAL_CAPTION_RULES,
   IMAGE_PROMPT_RULES,
   PERSONAL_BRAND_SCENES,
+  getPostFormatByName,
   pickPostFormat,
   pickRandomScene,
 } from "@/lib/contentRules";
+import { callGroqJson, getGroqClient } from "@/lib/groq";
+import { getRecentPostSnippets } from "@/lib/meta";
+import { findBannedPhrases, parseGeneratedPost, parseHooks } from "@/lib/validate";
+import { errorMessage } from "@/lib/errors";
 
-function extractAndParseJson(raw: string) {
-  const cleaned = raw
-    .replace(/^```json\s*/i, "")
-    .replace(/^```\s*/i, "")
-    .replace(/```\s*$/i, "")
-    .trim();
+const DEFAULT_TOPIC = "5 Free AI Tools Every Student Should Use for Exams";
+const MAX_TOPIC_LENGTH = 200;
+const MAX_CAPTION_LENGTH = 5_000;
 
-  try {
-    return JSON.parse(cleaned);
-  } catch {
-    const start = cleaned.indexOf("{");
-    const end = cleaned.lastIndexOf("}");
-    if (start !== -1 && end !== -1 && end > start) {
-      return JSON.parse(cleaned.slice(start, end + 1));
-    }
-    throw new Error("Model did not return valid JSON.");
-  }
+type Mode = "full" | "hooks_only" | "image_only";
+
+interface GenerateRequest {
+  topic: string;
+  mode: Mode;
+  excludeStyle?: string;
+  postFormat?: string;
+  currentCaption: string;
 }
 
-async function callGroqJson(
-  client: OpenAI,
-  systemPrompt: string,
-  userPrompt: string,
-  temperature: number
-) {
-  const messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [
-    { role: "system", content: systemPrompt },
-    { role: "user", content: userPrompt },
-  ];
+const asString = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
 
-  try {
-    const res = await client.chat.completions.create({
-      model: BRAND_CONFIG.model,
-      temperature,
-      max_tokens: 4096,
-      messages,
-      response_format: { type: "json_object" },
-    });
-    return extractAndParseJson(res.choices[0].message.content || "{}");
-  } catch (err: any) {
-    const isJsonValidationError =
-      err?.status === 400 || String(err?.message || "").includes("Failed to validate JSON");
-
-    if (!isJsonValidationError) throw err;
-
-    console.warn("Groq strict JSON validation failed; retrying with fallback parser...");
-    const fallbackRes = await client.chat.completions.create({
-      model: BRAND_CONFIG.model,
-      temperature,
-      max_tokens: 4096,
-      messages: [
-        ...messages,
-        {
-          role: "user",
-          content:
-            "IMPORTANT: Return ONLY a raw JSON object starting with { and ending with }. Use single quotes (') instead of double quotes inside your text values so the JSON stays 100% valid.",
-        },
-      ],
-    });
-
-    return extractAndParseJson(fallbackRes.choices[0].message.content || "{}");
-  }
+function readRequest(body: unknown): GenerateRequest {
+  const b = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
+  const mode: Mode = b.mode === "hooks_only" || b.mode === "image_only" ? b.mode : "full";
+  return {
+    topic: asString(b.topic, MAX_TOPIC_LENGTH) || DEFAULT_TOPIC,
+    mode,
+    excludeStyle: asString(b.excludeStyle, 200) || undefined,
+    postFormat: asString(b.postFormat, 200) || undefined,
+    currentCaption: asString(b.currentCaption, MAX_CAPTION_LENGTH),
+  };
 }
 
 function pickDifferentScene(excludeStyle?: string) {
@@ -83,58 +51,33 @@ function pickDifferentScene(excludeStyle?: string) {
   return pool[Math.floor(Math.random() * pool.length)];
 }
 
-// Fetch recently published post hooks from Facebook to prevent conceptual repetition
-async function getRecentHistoryAvoidList(): Promise<string[]> {
-  const pageId = process.env.FB_PAGE_ID;
-  const token = process.env.FB_PAGE_ACCESS_TOKEN;
-  if (!pageId || !token) return [];
-
-  try {
-    const apiVer = BRAND_CONFIG?.metaApiVersion || "v26.0";
-    const res = await fetch(
-      `[https://graph.facebook.com/$](https://graph.facebook.com/$){apiVer}/${pageId}/published_posts?fields=message&limit=15&access_token=${token}`,
-      { cache: "no-store" }
-    );
-    const data = await res.json();
-    if (!data.data || !Array.isArray(data.data)) return [];
-
-    return data.data
-      .map((p: any) => (p.message || "").split("\n")[0].trim())
-      .filter((line: string) => line.length > 0);
-  } catch {
-    return [];
-  }
-}
+const badGateway = (error: string) => NextResponse.json({ error }, { status: 502 });
 
 export async function POST(req: Request) {
+  let input: GenerateRequest;
   try {
-    const { topic, mode, excludeStyle, currentCaption } = await req.json();
+    input = readRequest(await req.json());
+  } catch {
+    return NextResponse.json({ error: "Request body must be JSON." }, { status: 400 });
+  }
 
-    const apiKey = process.env.GROQ_API_KEY?.trim();
-    if (!apiKey) {
-      return NextResponse.json(
-        { error: "Missing GROQ_API_KEY in .env.local" },
-        { status: 500 }
-      );
-    }
-
-    const client = new OpenAI({
-      apiKey,
-      baseURL: "https://api.groq.com/openai/v1"
-    });
-
-    const safeTopic = topic || "5 Free AI Tools Every Student Should Use for Exams";
-    const chosenFormat = pickPostFormat(safeTopic);
-    const chosenScene = pickDifferentScene(excludeStyle);
+  try {
+    const client = getGroqClient();
+    const safeTopic = input.topic;
+    const currentCaption = input.currentCaption;
+    // Keep the format the post already has (sent back by the page), so a style change
+    // can't switch to a different format and reference photo.
+    const chosenFormat = getPostFormatByName(input.postFormat) ?? pickPostFormat(safeTopic);
+    const chosenScene = pickDifferentScene(input.excludeStyle);
 
     // =========================================================
     // FAST MODE 1: GENERATE 3 ALTERNATIVE SCROLL-STOPPING HOOKS
     // =========================================================
-    if (mode === "hooks_only") {
+    if (input.mode === "hooks_only") {
       const hookPrompt = `
 Topic: "${safeTopic}"
 Current Caption:
-${currentCaption || ""}
+${currentCaption}
 
 Write 3 alternative Line-1 Facebook hooks designed to make a university student stop scrolling and tap 'See more'.
 STRICT RULES:
@@ -155,19 +98,22 @@ Return ONLY valid JSON:
   ]
 }
 `;
-      const hookResult = await callGroqJson(
-        client,
-        "You are a viral social media copywriter for student tech education. Return ONLY strictly valid JSON.",
-        hookPrompt,
-        0.85
+      const hooks = parseHooks(
+        await callGroqJson(
+          client,
+          "You are a viral social media copywriter for student tech education. Return ONLY strictly valid JSON.",
+          hookPrompt,
+          { temperature: 0.85 }
+        )
       );
-      return NextResponse.json({ hooks: hookResult.hooks || [] });
+      if (hooks.length === 0) return badGateway("The AI didn't return any hooks. Try again.");
+      return NextResponse.json({ hooks });
     }
 
     // =========================================================
     // FAST MODE 2: REGENERATE IMAGE STYLE & PROMPT ONLY
     // =========================================================
-    if (mode === "image_only") {
+    if (input.mode === "image_only") {
       const stylePrompt = `
 You are a creative director designing a personal-brand Facebook graphic prompt for '${BRAND_CONFIG.pageName}'.
 Topic: "${safeTopic}"
@@ -189,17 +135,20 @@ Output ONLY valid JSON:
   "image_prompt": "Complete image prompt..."
 }
 `;
-
       const styleResult = await callGroqJson(
         client,
         "You are a sharp visual creative director. Return ONLY strictly valid JSON.",
         stylePrompt,
-        0.8
+        { temperature: 0.8 }
       );
+      const imagePrompt = (styleResult as { image_prompt?: unknown })?.image_prompt;
+      if (typeof imagePrompt !== "string" || !imagePrompt.trim()) {
+        return badGateway("The AI didn't return an image prompt. Try again.");
+      }
 
       return NextResponse.json({
-        style_theme: styleResult.style_theme || chosenScene.name,
-        image_prompt: styleResult.image_prompt,
+        style_theme: chosenScene.name,
+        image_prompt: imagePrompt.trim(),
         reference_photo: chosenFormat.referencePhoto,
       });
     }
@@ -207,7 +156,7 @@ Output ONLY valid JSON:
     // =========================================================
     // FULL MODE — PASS 1: FORMAT-AWARE LEARNING POST WRITER
     // =========================================================
-    const recentHistory = await getRecentHistoryAvoidList();
+    const recentHistory = await getRecentPostSnippets(15, 1);
     const historyBlock =
       recentHistory.length > 0
         ? `\nRECENTLY COVERED POST HOOKS (DO NOT USE SIMILAR HOOKS OR REPEAT THESE EXAMPLES):\n${recentHistory.map((h, i) => `${i + 1}. ${h}`).join("\n")}\n`
@@ -242,12 +191,22 @@ Output ONLY valid JSON:
 }
 `;
 
-    const draft = await callGroqJson(
-      client,
-      "You are a clear, engaging tech educator who teaches students without using confusing code. Output strictly valid JSON with properly escaped newlines.",
-      writerPrompt,
-      0.75
+    const fallback = {
+      title: safeTopic,
+      post_format: chosenFormat.name,
+      style_theme: chosenScene.name,
+    };
+
+    const draft = parseGeneratedPost(
+      await callGroqJson(
+        client,
+        "You are a clear, engaging tech educator who teaches students without using confusing code. Output strictly valid JSON with properly escaped newlines.",
+        writerPrompt,
+        { temperature: 0.75 }
+      ),
+      fallback
     );
+    if (!draft) return badGateway("The AI returned an incomplete post. Try again.");
 
     // =========================================================
     // FULL MODE — PASS 2: STUDENT CLARITY & EXPRESSION AUDITOR
@@ -279,33 +238,31 @@ Return ONLY the upgraded, strictly valid JSON with the exact same keys:
 }
 `;
 
-    let finalResult = draft;
-
+    let finalPost = draft;
     try {
-      const audited = await callGroqJson(
-        client,
-        "You are a sharp tech editor who eliminates confusing code and vague fluff so students actually learn something useful. Return ONLY strictly valid JSON.",
-        auditorPrompt,
-        0.4
+      const audited = parseGeneratedPost(
+        await callGroqJson(
+          client,
+          "You are a sharp tech editor who eliminates confusing code and vague fluff so students actually learn something useful. Return ONLY strictly valid JSON.",
+          auditorPrompt,
+          { temperature: 0.4 }
+        ),
+        fallback
       );
-
-      if (audited.post_caption && audited.image_prompt) {
-        finalResult = audited;
-      }
+      if (audited) finalPost = audited;
     } catch (auditErr) {
       console.warn("Auditor pass skipped, returning draft:", auditErr);
     }
 
     return NextResponse.json({
-      ...finalResult,
-      post_format: finalResult.post_format || chosenFormat.name,
-      style_theme: finalResult.style_theme || chosenScene.name,
+      ...finalPost,
       reference_photo: chosenFormat.referencePhoto,
+      warnings: findBannedPhrases(finalPost.post_caption),
     });
-  } catch (error: any) {
+  } catch (error) {
     console.error("Generate Error:", error);
     return NextResponse.json(
-      { error: error.message || "Failed to generate post" },
+      { error: errorMessage(error, "Failed to generate post") },
       { status: 500 }
     );
   }

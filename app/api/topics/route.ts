@@ -1,6 +1,12 @@
 import { NextResponse } from "next/server";
-import OpenAI from "openai";
 import { BRAND_CONFIG, TOPIC_RULES } from "@/lib/contentRules";
+import { callGroqJson, getGroqClient } from "@/lib/groq";
+import { getRecentPostSnippets } from "@/lib/meta";
+import { parseTopics } from "@/lib/validate";
+import { errorMessage } from "@/lib/errors";
+
+const MAX_EXCLUDED = 50;
+const MAX_EXCLUDED_LENGTH = 200;
 
 function extractRssTitles(xml: string, limit: number): string[] {
   const titles: string[] = [];
@@ -25,7 +31,7 @@ async function getStudentTechTrends(): Promise<string[]> {
   try {
     const rssRes = await fetch(
       "https://news.google.com/rss/search?q=AI+tools+students+OR+learning+OR+study+when:7d&hl=en-US&gl=US&ceid=US:en",
-      { cache: "no-store" }
+      { cache: "no-store", signal: AbortSignal.timeout(5_000) }
     );
     if (rssRes.ok) {
       const xml = await rssRes.text();
@@ -40,7 +46,7 @@ async function getStudentTechTrends(): Promise<string[]> {
   try {
     const devRes = await fetch(
       "https://dev.to/api/articles?tag=beginners&top=7&per_page=8",
-      { cache: "no-store" }
+      { cache: "no-store", signal: AbortSignal.timeout(5_000) }
     );
     if (devRes.ok) {
       const articles = await devRes.json();
@@ -55,56 +61,28 @@ async function getStudentTechTrends(): Promise<string[]> {
   return trends;
 }
 
-// Fetch past post messages and summarize their core concepts
-async function getPastPostSummaries() {
-  const pageId = process.env.FB_PAGE_ID;
-  const token = process.env.FB_PAGE_ACCESS_TOKEN;
-
-  if (!pageId || !token) return [];
-
+async function readExcludedTopics(req: Request): Promise<string[]> {
   try {
-    const apiVer = BRAND_CONFIG?.metaApiVersion || "v26.0";
-    const res = await fetch(
-      `https://graph.facebook.com/${apiVer}/${pageId}/published_posts?fields=message&limit=30&access_token=${token}`,
-      { cache: "no-store" }
-    );
-    const data = await res.json();
-
-    if (!data.data || !Array.isArray(data.data)) return [];
-
-    // Capture the hook + first paragraph to understand the actual topic/tool covered
-    return data.data
-      .map((p: any) => {
-        const lines = (p.message || "").split("\n").filter((l: string) => l.trim().length > 0);
-        return lines.slice(0, 2).join(" — ");
-      })
-      .filter((text: string) => text.length > 5);
-  } catch (err) {
-    console.warn("Could not fetch Facebook history:", err);
-    return [];
+    const body: unknown = await req.json();
+    const list = (body as { excludeTopics?: unknown })?.excludeTopics;
+    if (!Array.isArray(list)) return [];
+    return list
+      .filter((t): t is string => typeof t === "string" && t.trim().length > 0)
+      .slice(0, MAX_EXCLUDED)
+      .map((t) => t.trim().slice(0, MAX_EXCLUDED_LENGTH));
+  } catch {
+    return []; // no body sent
   }
 }
 
 export async function POST(req: Request) {
   try {
-    const apiKey = process.env.GROQ_API_KEY?.trim();
-    if (!apiKey) {
-      return NextResponse.json({ error: "Missing GROQ_API_KEY in .env.local" }, { status: 500 });
-    }
-
-    let previouslyShown: string[] = [];
-    try {
-      const body = await req.json();
-      if (Array.isArray(body?.excludeTopics)) {
-        previouslyShown = body.excludeTopics;
-      }
-    } catch {
-      // No body sent
-    }
+    const client = getGroqClient();
+    const previouslyShown = await readExcludedTopics(req);
 
     const [liveTrends, pastPosts] = await Promise.all([
       getStudentTechTrends(),
-      getPastPostSummaries(),
+      getRecentPostSnippets(30, 2),
     ]);
 
     const blocklist = [...pastPosts, ...previouslyShown];
@@ -121,23 +99,10 @@ export async function POST(req: Request) {
             .join("\n")}\n`
         : "";
 
-    const client = new OpenAI({
-      apiKey,
-      baseURL: "https://api.groq.com/openai/v1",
-    });
-
-    const completion = await client.chat.completions.create({
-      model: BRAND_CONFIG.model,
-      temperature: 0.95, // Higher exploration for fresh topics
-      presence_penalty: 0.6, // Penalizes repeating existing subjects/words
-      messages: [
-        {
-          role: "system",
-          content: `You are a curriculum director and tech strategist for '${BRAND_CONFIG.pageName}'. Your #1 priority is TOTAL TOPIC DIVERSITY. Every batch of topics must explore fresh subject matter that has NOT been covered recently. Output strictly valid JSON.`,
-        },
-        {
-          role: "user",
-          content: `Generate 5 zero-code student learning topics that cover COMPLETELY DIFFERENT concepts, tools, and skills from what we have already posted.
+    const raw = await callGroqJson(
+      client,
+      `You are a curriculum director and tech strategist for '${BRAND_CONFIG.pageName}'. Your #1 priority is TOTAL TOPIC DIVERSITY. Every batch of topics must explore fresh subject matter that has NOT been covered recently. Output strictly valid JSON.`,
+      `Generate 5 zero-code student learning topics that cover COMPLETELY DIFFERENT concepts, tools, and skills from what we have already posted.
 ${trendsBlock}${avoidBlock}
 ${TOPIC_RULES}
 
@@ -161,20 +126,22 @@ Return ONLY valid JSON matching this schema:
     }
   ]
 }`,
-        },
-      ],
-      response_format: { type: "json_object" },
-    });
+      { temperature: 0.95, presencePenalty: 0.6 } // more exploration for fresh topics
+    );
 
-    const data = JSON.parse(completion.choices[0].message.content || '{"topics": []}');
-    return NextResponse.json({
-      ...data,
-      blockedCount: blocklist.length,
-    });
-  } catch (error: any) {
+    const topics = parseTopics(raw);
+    if (topics.length === 0) {
+      return NextResponse.json(
+        { error: "The AI didn't return any usable topics. Try again." },
+        { status: 502 }
+      );
+    }
+
+    return NextResponse.json({ topics, blockedCount: blocklist.length });
+  } catch (error) {
     console.error("Topics Error:", error);
     return NextResponse.json(
-      { error: error.message || "Failed to generate topics" },
+      { error: errorMessage(error, "Failed to generate topics") },
       { status: 500 }
     );
   }

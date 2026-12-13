@@ -1,3 +1,6 @@
+import { CheckIcon } from "@/app/components/icons";
+import { HUES, STEP_HUES, cx } from "@/app/components/ui";
+
 export interface Step {
   /** id of the section to scroll to */
   target: string;
@@ -10,17 +13,20 @@ export interface Step {
 /** Shows how far along the post is. Each finished or available step jumps to its section. */
 export function StepIndicator({ steps }: { steps: Step[] }) {
   const current = steps.findIndex((s) => !s.done);
+  const progress = current === -1 ? 100 : (current / steps.length) * 100;
 
   return (
-    <nav aria-label="Progress">
-      <ol className="grid grid-cols-2 md:grid-cols-4 gap-2">
+    <nav aria-label="Progress" className="space-y-3">
+      <div className="h-1 w-full overflow-hidden rounded-full bg-white/[0.05]" aria-hidden="true">
+        <div
+          className="bg-brand h-full rounded-full transition-[width] duration-500 ease-out"
+          style={{ width: `${progress}%` }}
+        />
+      </div>
+      <ol className="grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-4">
         {steps.map((step, i) => {
           const isCurrent = i === current;
-          const tone = step.done
-            ? "border-emerald-500/40 bg-emerald-950/30 text-emerald-200"
-            : isCurrent
-              ? "border-cyan-400 bg-[#182238] text-white"
-              : "border-gray-800 bg-[#0F1422] text-gray-500";
+          const hue = HUES[STEP_HUES[i % STEP_HUES.length]];
           return (
             <li key={step.target}>
               <button
@@ -30,16 +36,24 @@ export function StepIndicator({ steps }: { steps: Step[] }) {
                 onClick={() =>
                   document.getElementById(step.target)?.scrollIntoView({ behavior: "smooth", block: "start" })
                 }
-                className={`w-full flex items-center gap-2 rounded-lg border px-3 py-2 text-left text-xs transition-all enabled:cursor-pointer enabled:hover:border-cyan-300 disabled:cursor-default ${tone}`}
+                className={cx(
+                  "group flex w-full items-center gap-2.5 rounded-lg py-1 text-left text-[13px] transition-colors disabled:cursor-default",
+                  step.done ? "text-ink-2 enabled:hover:text-ink" : isCurrent ? "text-ink" : "text-ink-3"
+                )}
               >
                 <span
-                  className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${
-                    step.done ? "bg-emerald-500 text-black" : isCurrent ? "bg-cyan-400 text-black" : "bg-gray-800"
-                  }`}
+                  className={cx(
+                    "flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold transition-all",
+                    step.done
+                      ? hue.solid
+                      : isCurrent
+                        ? cx(hue.chip, "ring-1 ring-inset")
+                        : "border border-line-strong text-ink-3"
+                  )}
                 >
-                  {step.done ? "✓" : i + 1}
+                  {step.done ? <CheckIcon size={11} strokeWidth={3} /> : i + 1}
                 </span>
-                {step.label}
+                <span className="truncate">{step.label}</span>
               </button>
             </li>
           );

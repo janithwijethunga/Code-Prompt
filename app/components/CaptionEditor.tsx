@@ -1,9 +1,21 @@
 import { useState } from "react";
+import {
+  AlertIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  CopyIcon,
+  LogoMark,
+  ShieldCheckIcon,
+  UndoIcon,
+  ZapIcon,
+} from "@/app/components/icons";
+import { Badge, Button, Callout, Card, CardHeader, cx, hueFor } from "@/app/components/ui";
 import type { HookOption } from "@/lib/types";
 
 const HOOK_LIMIT = 115;
 const WORD_LIMIT = 260;
 const PREVIEW_CHARS = 125;
+const IG_LIMIT = 2200;
 
 interface Props {
   caption: string;
@@ -17,6 +29,20 @@ interface Props {
   onApplyHook: (hook: string) => void;
   /** Set once a suggested hook replaced the first line, so it can be undone. */
   onRestoreHook?: () => void;
+}
+
+function Metric({ ok, danger, label, title }: { ok: boolean; danger?: boolean; label: string; title?: string }) {
+  return (
+    <span title={title} className="inline-flex items-center gap-1.5 tabular-nums">
+      <span
+        className={cx(
+          "h-1.5 w-1.5 rounded-full",
+          ok ? "bg-emerald-400" : danger ? "bg-red-400" : "bg-amber-400"
+        )}
+      />
+      <span className={ok ? "text-ink-2" : danger ? "text-red-300" : "text-amber-300"}>{label}</span>
+    </span>
+  );
 }
 
 export function CaptionEditor({
@@ -44,56 +70,52 @@ export function CaptionEditor({
 
   const firstLine = caption.split("\n")[0] || "";
   const wordCount = caption.trim() ? caption.trim().split(/\s+/).length : 0;
-  const preview =
-    caption.length > PREVIEW_CHARS ? `${caption.slice(0, PREVIEW_CHARS).trim()}... See more` : caption;
+  const truncated = caption.length > PREVIEW_CHARS;
+  const preview = truncated ? `${caption.slice(0, PREVIEW_CHARS).trim()}...` : caption;
 
   return (
-    <div
-      id="step-caption"
-      className="scroll-mt-24 bg-[#0F1422] p-6 rounded-xl border border-gray-800 flex flex-col space-y-4"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <label htmlFor="caption" className="text-xs font-semibold text-cyan-400">
-            2. Review the caption
-          </label>
-          <p className="text-[11px] text-gray-500">Edit freely. The same text goes to Facebook and Instagram.</p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {postFormat && (
-            <span className="text-[11px] font-mono bg-cyan-900/50 text-cyan-300 px-2 py-0.5 rounded border border-cyan-500/30">
-              {postFormat}
-            </span>
-          )}
-          <button
-            onClick={onGenerateHooks}
-            disabled={loadingHooks}
-            title="Get 3 alternative first lines that make people tap 'See more'"
-            className="text-xs bg-amber-600/80 hover:bg-amber-500 text-white px-2.5 py-1 rounded cursor-pointer disabled:opacity-50"
-          >
-            {loadingHooks ? "Writing..." : "⚡ Try other first lines"}
-          </button>
-          <button
-            onClick={copyCaption}
-            className="text-xs bg-gray-800 hover:bg-gray-700 border border-gray-600 px-2.5 py-1 rounded text-white cursor-pointer"
-          >
-            {copied ? "✅ Copied!" : "📋 Copy caption"}
-          </button>
-        </div>
+    <Card id="step-caption" hue="sky" className="flex animate-fade-in flex-col gap-4 p-5 sm:p-6">
+      <CardHeader
+        step={2}
+        title="Review the caption"
+        htmlFor="caption"
+        description="Edit freely. The same text goes to Facebook and Instagram."
+        actions={postFormat && <Badge tone="sky">{postFormat}</Badge>}
+      />
+
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          size="sm"
+          icon={ZapIcon}
+          className="[&>svg]:text-amber-400"
+          loading={loadingHooks}
+          onClick={onGenerateHooks}
+          title="Get 3 alternative first lines that make people tap 'See more'"
+        >
+          {loadingHooks ? "Writing" : "Try other first lines"}
+        </Button>
+        <Button size="sm" variant="ghost" icon={copied ? CheckIcon : CopyIcon} onClick={copyCaption}>
+          {copied ? "Copied" : "Copy caption"}
+        </Button>
       </div>
 
       {warnings && warnings.length > 0 && (
-        <p className="text-[11px] text-amber-300 bg-amber-950/40 border border-amber-500/30 rounded px-2.5 py-1.5">
-          ⚠️ Worth rewording (these phrases hurt reach or sound spammy): {warnings.join(", ")}
-        </p>
+        <Callout tone="warning" icon={AlertIcon}>
+          <span className="font-medium">Worth rewording.</span> These phrases hurt reach or sound spammy:{" "}
+          {warnings.join(", ")}
+        </Callout>
       )}
 
       {factCheck && factCheck.length > 0 && (
-        <details className="text-[11px] text-sky-200 bg-sky-950/40 border border-sky-500/30 rounded px-2.5 py-1.5">
-          <summary className="cursor-pointer font-semibold">
-            🔎 Check {factCheck.length} {factCheck.length === 1 ? "claim" : "claims"} before posting
+        <details className="group rounded-xl border border-sky-400/20 bg-sky-400/[0.06] text-[13px] text-sky-100">
+          <summary className="flex list-none items-center gap-2.5 px-3 py-2.5 [&::-webkit-details-marker]:hidden">
+            <ShieldCheckIcon size={15} className="shrink-0 opacity-80" />
+            <span className="flex-1 font-medium">
+              Check {factCheck.length} {factCheck.length === 1 ? "claim" : "claims"} before posting
+            </span>
+            <ChevronDownIcon size={14} className="opacity-70 transition-transform group-open:rotate-180" />
           </summary>
-          <ul className="list-disc pl-4 mt-1 space-y-0.5">
+          <ul className="list-disc space-y-1 pr-3 pb-3 pl-[46px] leading-relaxed text-sky-100/85">
             {factCheck.map((item, i) => (
               <li key={i}>{item}</li>
             ))}
@@ -102,61 +124,86 @@ export function CaptionEditor({
       )}
 
       {hookOptions.length > 0 && (
-        <div className="space-y-1.5 bg-[#131826] p-3 rounded-lg border border-amber-500/30">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-[11px] text-amber-300 font-semibold">Click one to use it as the first line:</p>
+        <div className="animate-fade-in space-y-2 rounded-xl border border-line bg-white/[0.015] p-3">
+          <div className="flex items-center justify-between gap-2 px-1">
+            <p className="text-xs font-medium text-ink-2">Pick a new first line</p>
             {onRestoreHook && (
               <button
+                type="button"
                 onClick={onRestoreHook}
-                className="text-[11px] text-gray-300 hover:text-white underline cursor-pointer"
+                className="inline-flex items-center gap-1 text-xs text-ink-3 transition-colors hover:text-ink"
               >
-                ↩ Undo, use the original
+                <UndoIcon size={12} /> Use the original
               </button>
             )}
           </div>
-          {hookOptions.map((h, i) => (
-            <button
-              key={i}
-              onClick={() => onApplyHook(h.text)}
-              className="w-full text-left text-xs p-2 rounded bg-[#181F33] hover:bg-[#222C47] border border-gray-700 transition-all cursor-pointer"
-            >
-              <span className="text-[10px] font-mono text-amber-400 mr-2">[{h.angle}]</span>
-              <span className="text-gray-200">{h.text}</span>
-            </button>
-          ))}
+          {hookOptions.map((h, i) => {
+            const active = firstLine === h.text;
+            return (
+              <button
+                type="button"
+                key={i}
+                onClick={() => onApplyHook(h.text)}
+                aria-pressed={active}
+                className={cx(
+                  "flex w-full items-start gap-3 rounded-lg border p-2.5 text-left text-[13px] transition-colors",
+                  active
+                    ? "border-sky-400/40 bg-sky-500/[0.08]"
+                    : "border-transparent bg-white/[0.02] hover:border-line-strong hover:bg-white/[0.04]"
+                )}
+              >
+                <Badge mono tone={hueFor(h.angle)} className="mt-px shrink-0">
+                  {h.angle}
+                </Badge>
+                <span className="flex-1 leading-relaxed text-ink">{h.text}</span>
+                {active && <CheckIcon size={14} className="mt-0.5 shrink-0 text-sky-300" />}
+              </button>
+            );
+          })}
         </div>
       )}
 
-      <textarea
-        id="caption"
-        rows={20}
-        value={caption}
-        onChange={(e) => onCaptionChange(e.target.value)}
-        className="w-full flex-1 bg-[#181F33] border border-gray-700 rounded-lg p-3.5 text-sm leading-relaxed text-gray-200 focus:outline-none focus:border-cyan-400"
-      />
+      <div className="flex flex-1 flex-col overflow-hidden rounded-xl border border-line-strong bg-white/[0.02] transition-[border-color,box-shadow] focus-within:border-accent/60 focus-within:shadow-[0_0_0_3px_rgb(167_139_250/0.15)]">
+        <textarea
+          id="caption"
+          rows={18}
+          value={caption}
+          onChange={(e) => onCaptionChange(e.target.value)}
+          className="w-full flex-1 resize-y bg-transparent p-4 text-sm leading-relaxed text-ink focus:outline-none"
+        />
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-line px-4 py-2.5 text-[11px]">
+          <Metric
+            ok={firstLine.length <= HOOK_LIMIT}
+            label={`First line ${firstLine.length}/${HOOK_LIMIT}`}
+            title={`Keep the first line under ${HOOK_LIMIT} characters so it isn't cut off`}
+          />
+          <Metric ok={wordCount <= WORD_LIMIT} label={`${wordCount} words`} title={`Aim for ${WORD_LIMIT} or fewer`} />
+          <Metric
+            ok={caption.length <= IG_LIMIT}
+            danger
+            label={`${caption.length}/${IG_LIMIT}`}
+            title="Instagram's caption limit"
+          />
+        </div>
+      </div>
 
-      <div className="bg-[#131826] border border-gray-800 rounded-lg p-3 space-y-2">
-        <div className="flex items-center justify-between text-[11px]">
-          <span className="text-gray-400">📱 What people see before &apos;See more&apos;:</span>
-          <div className="flex flex-wrap gap-3 font-mono">
-            <span
-              title={`Keep the first line under ${HOOK_LIMIT} characters so it isn't cut off`}
-              className={firstLine.length <= HOOK_LIMIT ? "text-emerald-400" : "text-amber-400"}
-            >
-              First line: {firstLine.length}/{HOOK_LIMIT}
-            </span>
-            <span className={wordCount <= WORD_LIMIT ? "text-emerald-400" : "text-amber-400"}>
-              {wordCount} words
-            </span>
-            <span className={caption.length <= 2200 ? "text-emerald-400" : "text-red-400"}>
-              {caption.length}/2200 IG
-            </span>
+      {/* What the post looks like in the feed before "See more" */}
+      <figure className="rounded-xl border border-line bg-canvas/60 p-4">
+        <figcaption className="mb-3 text-[11px] font-medium tracking-wide text-ink-3 uppercase">Feed preview</figcaption>
+        <div className="flex items-center gap-2.5">
+          <span className="flex h-8 w-8 items-center justify-center rounded-full bg-brand text-white shadow-[0_4px_16px_-4px_rgb(192_38_211/0.6)]">
+            <LogoMark size={13} strokeWidth={2.25} />
+          </span>
+          <div className="leading-tight">
+            <p className="text-[13px] font-medium text-ink">Code &amp; Prompt</p>
+            <p className="text-[11px] text-ink-3">Just now</p>
           </div>
         </div>
-        <p className="text-xs text-gray-300 whitespace-pre-line border-l-2 border-cyan-500 pl-2.5">
-          {preview}
+        <p className="mt-3 text-[13px] leading-relaxed whitespace-pre-line text-ink-2">
+          {preview || <span className="text-ink-3">Your caption will show here.</span>}
+          {truncated && <span className="font-medium text-sky-400"> See more</span>}
         </p>
-      </div>
-    </div>
+      </figure>
+    </Card>
   );
 }

@@ -1,19 +1,15 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { SESSION_COOKIE, getAdminPassword, verifySessionToken } from "@/lib/session";
 
 // Next.js 16 renamed middleware.ts to proxy.ts (and the export to `proxy`).
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
-// Compare without exiting early, so response time doesn't reveal how much of the password matched.
-function safeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
-}
+/** Reachable without a session: the login page and the endpoint it posts to. */
+const PUBLIC_PATHS = new Set(["/login", "/api/login"]);
 
-// Browsers resend Basic Auth automatically, so another website could make a
-// logged-in browser POST to /api/publish. Block writes that come from another site.
+// The session cookie is sent automatically, so another website could make a
+// signed-in browser POST to /api/publish. Block writes that come from another site.
 function isCrossSite(req: NextRequest): boolean {
   if (req.headers.get("sec-fetch-site") === "cross-site") return true;
 
@@ -30,41 +26,41 @@ function isCrossSite(req: NextRequest): boolean {
   }
 }
 
-function unauthorized() {
-  return new NextResponse("Authentication required.", {
-    status: 401,
-    headers: { "WWW-Authenticate": 'Basic realm="Code & Prompt Studio"' },
-  });
-}
-
-export function proxy(req: NextRequest) {
+export async function proxy(req: NextRequest) {
   if (!SAFE_METHODS.has(req.method) && isCrossSite(req)) {
     return new NextResponse("Cross-site request blocked.", { status: 403 });
   }
 
-  const adminPassword = process.env.ADMIN_PASSWORD?.trim();
+  const { pathname, search } = req.nextUrl;
+  const adminPassword = getAdminPassword();
 
   // Fail closed: a deployed site with no password must not be open to everyone.
   if (!adminPassword) {
     if (process.env.NODE_ENV === "production") {
       return new NextResponse("Set ADMIN_PASSWORD to use this site.", { status: 503 });
     }
-    return NextResponse.next(); // local `npm run dev` only
+    // Local `npm run dev` without a password: no login needed.
+    if (pathname === "/login") return NextResponse.redirect(new URL("/", req.url));
+    return NextResponse.next();
   }
 
-  const authHeader = req.headers.get("authorization");
-  if (!authHeader?.startsWith("Basic ")) return unauthorized();
+  const signedIn = await verifySessionToken(req.cookies.get(SESSION_COOKIE)?.value, adminPassword);
 
-  try {
-    const decoded = atob(authHeader.slice(6));
-    const separatorIndex = decoded.indexOf(":");
-    const password = separatorIndex !== -1 ? decoded.slice(separatorIndex + 1) : "";
-    if (safeEqual(password, adminPassword)) return NextResponse.next();
-  } catch {
-    // Invalid base64, fall through to 401
+  if (PUBLIC_PATHS.has(pathname)) {
+    // Already signed in: skip the login form.
+    if (signedIn && pathname === "/login") return NextResponse.redirect(new URL("/", req.url));
+    return NextResponse.next();
   }
 
-  return unauthorized();
+  if (signedIn) return NextResponse.next();
+
+  if (pathname.startsWith("/api/")) {
+    return NextResponse.json({ error: "Your session has expired. Sign in again." }, { status: 401 });
+  }
+
+  const loginUrl = new URL("/login", req.url);
+  if (pathname !== "/") loginUrl.searchParams.set("next", pathname + search);
+  return NextResponse.redirect(loginUrl);
 }
 
 export const config = {

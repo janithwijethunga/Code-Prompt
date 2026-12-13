@@ -22,7 +22,10 @@ export async function requestJson<T>(url: string, init?: RequestInit): Promise<T
 
   const error = readError(data);
   if (!res.ok || error) {
-    if (res.status === 401) throw new Error("You've been signed out. Reload the page and sign in again.");
+    if (res.status === 401 && !url.startsWith("/api/login")) {
+      // Not redirecting on purpose: that would throw away the post being edited.
+      throw new Error("Your session has expired. Sign in again in a new tab (/login), then retry.");
+    }
     if (res.status === 504) throw new Error("The server took too long to answer. Try again.");
     throw new Error(error || `Request failed (${res.status})`);
   }

@@ -1,4 +1,6 @@
 import { useRef, useState } from "react";
+import { AlertIcon, FileTextIcon, ImageIcon, InstagramIcon, SendIcon, UploadIcon, XIcon } from "@/app/components/icons";
+import { Badge, Button, Card, CardHeader, Switch, cx } from "@/app/components/ui";
 import type { SelectedImage } from "@/lib/types";
 
 // Keep in step with the limits in app/api/publish/route.ts.
@@ -54,151 +56,171 @@ export function PublishPanel({
   };
 
   const canSubmit = !publishing && images.length > 0;
+  const single = images.length === 1;
 
   return (
-    <>
-      <div id="step-publish" className="scroll-mt-24">
-        <div className="flex items-baseline justify-between mb-1.5">
-          <h3 className="text-xs font-semibold text-cyan-400">4. Add your image and publish</h3>
-          {images.length > 0 && (
-            <span className="text-[11px] text-gray-400">
-              {images.length === 1 ? "Single post" : `Carousel · ${images.length} slides`}
+    <Card id="step-publish" hue="emerald" className="animate-fade-in space-y-4 p-5 sm:p-6">
+      <CardHeader
+        step={4}
+        title="Add your image and publish"
+        description="1 image makes a post, 2 to 10 make a carousel."
+        actions={
+          images.length > 0 && (
+            <Badge tone="emerald">{single ? "Single post" : `Carousel · ${images.length} slides`}</Badge>
+          )
+        }
+      />
+
+      <input
+        ref={inputRef}
+        type="file"
+        accept={ACCEPTED_TYPES.join(",")}
+        multiple
+        className="sr-only"
+        tabIndex={-1}
+        aria-hidden="true"
+        onChange={(e) => {
+          addFiles(Array.from(e.target.files || []));
+          e.target.value = ""; // so choosing the same file again still works
+        }}
+      />
+
+      {images.length > 0 && (
+        <ul className={single ? "mx-auto max-w-[240px]" : "grid grid-cols-3 gap-2 sm:grid-cols-4"}>
+          {images.map((img, idx) => (
+            <li
+              key={img.previewUrl}
+              className={cx(
+                "group relative animate-fade-in overflow-hidden rounded-xl border border-line bg-canvas",
+                single ? "aspect-[4/5]" : "aspect-square"
+              )}
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={img.previewUrl}
+                alt={single ? "Your image" : `Slide ${idx + 1}`}
+                className="h-full w-full object-cover"
+              />
+              {!single && (
+                <span className="absolute bottom-1.5 left-1.5 rounded-md bg-black/70 px-1.5 py-0.5 font-mono text-[10px] text-white backdrop-blur">
+                  {idx + 1}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => onRemoveImage(idx)}
+                disabled={publishing}
+                aria-label={single ? "Remove image" : `Remove slide ${idx + 1}`}
+                className="absolute top-1.5 right-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-black/70 text-white opacity-100 backdrop-blur transition-all hover:bg-red-500 focus-visible:opacity-100 disabled:opacity-40 sm:opacity-0 sm:group-hover:opacity-100"
+              >
+                <XIcon size={12} strokeWidth={2.25} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {roomLeft > 0 && (
+        <button
+          type="button"
+          onClick={() => inputRef.current?.click()}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragging(true);
+          }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragging(false);
+            addFiles(Array.from(e.dataTransfer.files));
+          }}
+          className={cx(
+            "group flex w-full flex-col items-center justify-center rounded-xl border border-dashed text-center transition-all",
+            images.length === 0 ? "px-4 py-8" : "px-4 py-4",
+            dragging
+              ? "border-emerald-400 bg-emerald-500/[0.08]"
+              : "border-line-strong bg-white/[0.01] hover:border-white/25 hover:bg-white/[0.025]"
+          )}
+        >
+          {images.length === 0 ? (
+            <>
+              <span
+                className={cx(
+                  "mb-3 flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/12 ring-1 ring-emerald-400/25 ring-inset transition-colors",
+                  dragging ? "text-emerald-300" : "text-emerald-300/80 group-hover:text-emerald-300"
+                )}
+              >
+                <UploadIcon size={17} />
+              </span>
+              <span className="text-sm text-ink">
+                <span className="font-medium">Click to upload</span>
+                <span className="text-ink-2"> or drag and drop</span>
+              </span>
+              <span className="mt-1 text-xs text-ink-3">
+                JPEG, PNG or WebP · up to {MAX_IMAGE_MB} MB each
+              </span>
+            </>
+          ) : (
+            <span className="inline-flex items-center gap-2 text-[13px] text-ink-2 group-hover:text-ink">
+              <ImageIcon size={14} /> Add more images
+              <span className="text-ink-3">({roomLeft} left)</span>
             </span>
           )}
-        </div>
+        </button>
+      )}
 
-        <input
-          ref={inputRef}
-          type="file"
-          accept={ACCEPTED_TYPES.join(",")}
-          multiple
-          className="sr-only"
-          tabIndex={-1}
-          aria-hidden="true"
-          onChange={(e) => {
-            addFiles(Array.from(e.target.files || []));
-            e.target.value = ""; // so choosing the same file again still works
-          }}
-        />
+      {note && (
+        <p role="alert" className="flex items-start gap-2 text-xs text-amber-300">
+          <AlertIcon size={13} className="mt-px shrink-0" />
+          {note}
+        </p>
+      )}
 
-        {roomLeft > 0 && (
-          <button
-            type="button"
-            onClick={() => inputRef.current?.click()}
-            onDragOver={(e) => {
-              e.preventDefault();
-              setDragging(true);
-            }}
-            onDragLeave={() => setDragging(false)}
-            onDrop={(e) => {
-              e.preventDefault();
-              setDragging(false);
-              addFiles(Array.from(e.dataTransfer.files));
-            }}
-            className={`w-full rounded-lg border-2 border-dashed px-4 py-5 text-center transition-all cursor-pointer ${
-              dragging
-                ? "border-cyan-400 bg-cyan-950/30"
-                : "border-gray-700 bg-[#131826] hover:border-purple-400"
-            }`}
-          >
-            <span className="block text-sm text-gray-200">
-              {images.length === 0 ? "📁 Drop images here, or click to choose" : "➕ Add more images"}
-            </span>
-            <span className="block text-[11px] text-gray-500 mt-1">
-              JPEG, PNG or WebP · up to {MAX_IMAGE_MB} MB each · 1 image = post, 2–{MAX_IMAGES} = carousel
-            </span>
-          </button>
-        )}
-
-        {note && (
-          <p role="alert" className="text-xs text-amber-300 mt-1.5">
-            {note}
-          </p>
-        )}
-
-        {images.length > 0 && (
-          <div
-            className={
-              images.length === 1 ? "mt-4 max-w-xs mx-auto" : "mt-4 grid grid-cols-2 sm:grid-cols-3 gap-2"
-            }
-          >
-            {images.map((img, idx) => (
-              <div
-                key={img.previewUrl}
-                className={`relative overflow-hidden rounded-lg border border-gray-700 bg-[#0B0F19] ${
-                  images.length === 1 ? "aspect-[4/5]" : "aspect-square"
-                }`}
-              >
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={img.previewUrl}
-                  alt={images.length === 1 ? "Your image" : `Slide ${idx + 1}`}
-                  className="w-full h-full object-cover"
-                />
-                {images.length > 1 && (
-                  <span className="absolute top-1 left-1 bg-black/75 text-[10px] font-mono px-1.5 py-0.5 rounded text-cyan-300">
-                    Slide {idx + 1}
-                  </span>
-                )}
-                <button
-                  type="button"
-                  onClick={() => onRemoveImage(idx)}
-                  disabled={publishing}
-                  aria-label={images.length === 1 ? "Remove image" : `Remove slide ${idx + 1}`}
-                  className="absolute top-1 right-1 h-6 w-6 rounded-full bg-black/75 text-xs text-white hover:bg-red-600 cursor-pointer disabled:opacity-50"
-                >
-                  ✕
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-
-      <div className="flex items-center justify-between gap-3 p-3.5 bg-[#131826] border border-gray-700 rounded-lg">
-        <div>
-          <span id="ig-label" className="text-sm font-semibold text-white">
-            📸 Also post to Instagram
+      <div className="flex items-center justify-between gap-4 rounded-xl border border-line bg-white/[0.015] p-3.5">
+        <div className="flex min-w-0 items-start gap-3">
+          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-amber-400 via-pink-500 to-violet-600 text-white">
+            <InstagramIcon size={15} />
           </span>
-          <p className="text-xs text-gray-400">
-            Only when you publish now. Posts on both sites are labelled as AI-generated.
-          </p>
+          <div className="min-w-0">
+            <span id="ig-label" className="block text-[13px] font-medium text-ink">
+              Also post to Instagram
+            </span>
+            <p className="text-xs leading-relaxed text-ink-3">
+              Only when you publish now. Posts on both sites are labelled as AI-generated.
+            </p>
+          </div>
         </div>
-        <label className="relative inline-flex items-center cursor-pointer shrink-0">
-          <input
-            type="checkbox"
-            aria-labelledby="ig-label"
-            checked={shareToInstagram}
-            onChange={(e) => onShareToInstagramChange(e.target.checked)}
-            className="sr-only peer"
-          />
-          <div className="w-11 h-6 bg-gray-700 peer-focus-visible:ring-2 peer-focus-visible:ring-cyan-400 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-cyan-500" />
-        </label>
+        <Switch checked={shareToInstagram} onChange={onShareToInstagramChange} labelledBy="ig-label" />
       </div>
 
-      <div className="space-y-2">
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <button
+      <div className="space-y-2.5 border-t border-line pt-4">
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-[1fr_1.4fr]">
+          <Button
+            size="lg"
+            icon={FileTextIcon}
             onClick={() => onPublish("draft")}
             disabled={!canSubmit}
-            className="w-full bg-slate-700 hover:bg-slate-600 text-white font-semibold py-3 rounded-lg text-sm transition-all disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
+            loading={publishing}
           >
-            {publishing ? "Working..." : "📝 Save as Facebook draft"}
-          </button>
-          <button
+            Save as draft
+          </Button>
+          <Button
+            size="lg"
+            variant="accent"
+            icon={SendIcon}
             onClick={() => onPublish("publish")}
             disabled={!canSubmit}
-            className="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-semibold py-3 rounded-lg text-sm transition-all shadow-lg disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
+            loading={publishing}
           >
-            {publishing ? "Publishing..." : "🚀 Publish now"}
-          </button>
+            {publishing ? "Publishing" : "Publish now"}
+          </Button>
         </div>
-        <p className="text-[11px] text-gray-500 text-center">
+        <p className="text-center text-xs text-ink-3">
           {images.length === 0
             ? "Add at least one image to save or publish."
-            : "Drafts go to Facebook only. You'll be asked to confirm before anything goes public."}
+            : "Drafts go to Facebook only. You'll confirm before anything goes public."}
         </p>
       </div>
-    </>
+    </Card>
   );
 }

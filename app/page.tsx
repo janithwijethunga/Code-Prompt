@@ -1,13 +1,15 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AnalyticsStats, TopPostBanner } from "@/app/components/AnalyticsSummary";
+import { TopPostBanner } from "@/app/components/AnalyticsSummary";
 import { CaptionEditor } from "@/app/components/CaptionEditor";
 import { GenerationSettings } from "@/app/components/GenerationSettings";
+import { PenIcon, Spinner } from "@/app/components/icons";
 import { ImagePromptPanel } from "@/app/components/ImagePromptPanel";
 import { PublishPanel } from "@/app/components/PublishPanel";
 import { StatusBanner, type StatusMessage } from "@/app/components/StatusBanner";
 import { StepIndicator } from "@/app/components/StepIndicator";
+import { TopBar } from "@/app/components/TopBar";
 import { TopicPicker } from "@/app/components/TopicPicker";
 import { postJson, requestJson } from "@/lib/apiClient";
 import { DEFAULT_OPTIONS, readOptions, type GenerationOptions } from "@/lib/contentRules";
@@ -312,108 +314,144 @@ export default function Dashboard() {
     }
   };
 
+
   const steps = [
-    { target: "step-topic", label: "Choose a topic", done: postData !== null, available: true },
-    { target: "step-caption", label: "Review the caption", done: postData !== null, available: postData !== null },
-    { target: "step-image", label: "Make & add the image", done: images.length > 0, available: postData !== null },
+    { target: "step-topic", label: "Topic", done: postData !== null, available: true },
+    { target: "step-caption", label: "Caption", done: postData !== null, available: postData !== null },
+    { target: "step-image", label: "Image", done: images.length > 0, available: postData !== null },
     { target: "step-publish", label: "Publish", done: published, available: postData !== null },
   ];
 
   return (
-    <main className="min-h-screen bg-[#07090E] text-white p-4 sm:p-6 md:p-10 font-sans">
-      <header className="max-w-6xl mx-auto mb-6 border-b border-gray-800 pb-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-3xl font-bold bg-gradient-to-r from-cyan-400 to-purple-500 bg-clip-text text-transparent">
-            Code & Prompt Studio
-          </h1>
-          <p className="text-xs text-gray-400 mt-1">
-            Pick a topic → review the post → make the image → publish to Facebook & Instagram
-          </p>
-        </div>
-        <AnalyticsStats analytics={analytics} />
-      </header>
+    <div className="flex min-h-screen flex-1 flex-col">
+      <TopBar analytics={analytics} hasUnsavedPost={hasUnsavedPost} />
 
-      <div className="max-w-6xl mx-auto space-y-6">
-        <StatusBanner status={status} onDismiss={() => setStatus(null)} />
+      <main className="relative flex-1">
+        {/* Soft colored light behind the page header */}
+        <div aria-hidden="true" className="aurora pointer-events-none absolute inset-x-0 top-0 h-[560px]" />
 
-        <StepIndicator steps={steps} />
-
-        <TopPostBanner analytics={analytics} />
-
-        <GenerationSettings settings={settings} onChange={updateSettings} />
-
-        <TopicPicker
-          topics={topics}
-          selectedTopic={selectedTopic}
-          fetchingTopics={fetchingTopics}
-          generatingPost={generatingPost}
-          onFetchTopics={handleFetchTopics}
-          onPickTopic={handleGeneratePost}
-        />
-
-        <div ref={resultsRef} className="scroll-mt-24">
-          {generatingPost && (
-            <div
-              role="status"
-              className="p-10 text-center bg-[#0F1422] rounded-xl border border-gray-800 space-y-2"
-            >
-              <p className="text-cyan-400 animate-pulse">
-                Writing &ldquo;{selectedTopic}&rdquo;: drafting, fact-checking and preparing the image prompt...
+        <div className="relative mx-auto max-w-6xl space-y-6 px-4 pt-10 pb-24 sm:px-6 sm:pt-14">
+          <div className="space-y-8">
+            <div className="max-w-2xl">
+              <h1 className="text-3xl font-semibold tracking-tight text-ink sm:text-4xl">
+                Create a <span className="text-brand">post</span>
+              </h1>
+              <p className="mt-2 text-sm leading-relaxed text-ink-2 sm:text-[15px]">
+                Pick a topic, review the caption, make the image, then publish to Facebook and Instagram.
               </p>
-              <p className="text-xs text-gray-500">This usually takes under a minute.</p>
             </div>
-          )}
+            <StepIndicator steps={steps} />
+          </div>
 
-          {!postData && !generatingPost && (
-            <div className="p-8 text-center text-sm text-gray-500 rounded-xl border border-dashed border-gray-800">
-              Your post will appear here. Pick an idea above or type your own topic.
-            </div>
-          )}
+          <TopPostBanner analytics={analytics} />
 
-          {postData && !generatingPost && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-              <CaptionEditor
-                caption={postData.post_caption}
-                postFormat={postData.post_format}
-                warnings={postData.warnings}
-                factCheck={postData.fact_check}
-                hookOptions={hookOptions}
-                loadingHooks={loadingHooks}
-                onCaptionChange={(post_caption) =>
-                  setPostData((prev) => (prev ? { ...prev, post_caption } : prev))
-                }
-                onGenerateHooks={handleGenerateHooks}
-                onApplyHook={applyHook}
-                onRestoreHook={originalHook !== null ? restoreHook : undefined}
-              />
+          <GenerationSettings settings={settings} onChange={updateSettings} />
 
-              <div className="bg-[#0F1422] p-6 rounded-xl border border-gray-800 space-y-5">
-                <ImagePromptPanel
-                  styleTheme={postData.style_theme}
-                  imagePrompt={postData.image_prompt}
-                  referencePhoto={postData.reference_photo}
-                  imageStyle={postData.image_style}
-                  graphicText={postData.graphic_text}
-                  changingStyle={changingStyle}
-                  onChangeStyle={handleChangeImageStyle}
-                  onPromptChange={(image_prompt) =>
-                    setPostData((prev) => (prev ? { ...prev, image_prompt } : prev))
-                  }
-                />
-                <PublishPanel
-                  images={images}
-                  shareToInstagram={shareToInstagram}
-                  publishing={publishing}
-                  onAddImages={addImages}
-                  onRemoveImage={removeImage}
-                  onShareToInstagramChange={setShareToInstagram}
-                  onPublish={handlePublish}
-                />
+          <TopicPicker
+            topics={topics}
+            selectedTopic={selectedTopic}
+            fetchingTopics={fetchingTopics}
+            generatingPost={generatingPost}
+            onFetchTopics={handleFetchTopics}
+            onPickTopic={handleGeneratePost}
+          />
+
+          <div ref={resultsRef} className="scroll-mt-24">
+            {generatingPost && <GeneratingState topic={selectedTopic} />}
+
+            {!postData && !generatingPost && (
+              <div className="flex flex-col items-center rounded-2xl border border-dashed border-line-strong px-6 py-14 text-center">
+                <span className="mb-4 flex h-11 w-11 items-center justify-center rounded-xl bg-violet-500/12 text-violet-300 ring-1 ring-violet-400/25 ring-inset">
+                  <PenIcon size={18} />
+                </span>
+                <p className="text-sm font-medium text-ink">No post yet</p>
+                <p className="mt-1 max-w-sm text-[13px] leading-relaxed text-ink-3">
+                  Your caption and image prompt will appear here. Pick an idea above or write your own topic.
+                </p>
               </div>
-            </div>
-          )}
+            )}
+
+            {postData && !generatingPost && (
+              <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
+                <CaptionEditor
+                  caption={postData.post_caption}
+                  postFormat={postData.post_format}
+                  warnings={postData.warnings}
+                  factCheck={postData.fact_check}
+                  hookOptions={hookOptions}
+                  loadingHooks={loadingHooks}
+                  onCaptionChange={(post_caption) =>
+                    setPostData((prev) => (prev ? { ...prev, post_caption } : prev))
+                  }
+                  onGenerateHooks={handleGenerateHooks}
+                  onApplyHook={applyHook}
+                  onRestoreHook={originalHook !== null ? restoreHook : undefined}
+                />
+
+                <div className="space-y-6">
+                  <ImagePromptPanel
+                    styleTheme={postData.style_theme}
+                    imagePrompt={postData.image_prompt}
+                    referencePhoto={postData.reference_photo}
+                    imageStyle={postData.image_style}
+                    graphicText={postData.graphic_text}
+                    changingStyle={changingStyle}
+                    onChangeStyle={handleChangeImageStyle}
+                    onPromptChange={(image_prompt) =>
+                      setPostData((prev) => (prev ? { ...prev, image_prompt } : prev))
+                    }
+                  />
+                  <PublishPanel
+                    images={images}
+                    shareToInstagram={shareToInstagram}
+                    publishing={publishing}
+                    onAddImages={addImages}
+                    onRemoveImage={removeImage}
+                    onShareToInstagramChange={setShareToInstagram}
+                    onPublish={handlePublish}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </main>
+
+      <StatusBanner status={status} onDismiss={() => setStatus(null)} />
+    </div>
+  );
+}
+
+/** Placeholder shaped like the finished post, shown while it's being written. */
+function GeneratingState({ topic }: { topic: string }) {
+  return (
+    <div role="status" className="animate-fade-in space-y-4">
+      <div className="flex items-center gap-3 rounded-2xl border border-line bg-surface px-5 py-4">
+        <Spinner size={16} className="shrink-0 text-violet-400" />
+        <div className="min-w-0">
+          <p className="truncate text-sm text-ink">
+            Writing <span className="font-medium">&ldquo;{topic}&rdquo;</span>
+          </p>
+          <p className="text-xs text-ink-3">Drafting, fact-checking and preparing the image prompt. Usually under a minute.</p>
         </div>
       </div>
-    </main>
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2" aria-hidden="true">
+        <div className="space-y-4 rounded-2xl border border-line bg-surface p-6">
+          <div className="skeleton h-5 w-40 rounded" />
+          <div className="skeleton h-72 w-full rounded-xl" />
+          <div className="skeleton h-20 w-full rounded-xl" />
+        </div>
+        <div className="space-y-6">
+          <div className="space-y-4 rounded-2xl border border-line bg-surface p-6">
+            <div className="skeleton h-5 w-32 rounded" />
+            <div className="skeleton h-32 w-full rounded-xl" />
+          </div>
+          <div className="space-y-4 rounded-2xl border border-line bg-surface p-6">
+            <div className="skeleton h-5 w-48 rounded" />
+            <div className="skeleton h-28 w-full rounded-xl" />
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }

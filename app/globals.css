@@ -1,1 +1,197 @@
 @import "tailwindcss";
+
+/* ------------------------------------------------------------------ design tokens */
+
+@theme inline {
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, monospace;
+}
+
+@theme {
+  /* Surfaces, from back to front */
+  --color-canvas: #09090b;
+  --color-surface: #0f0f12;
+  --color-raised: #16161a;
+  --color-hover: #1c1c21;
+
+  /* Hairlines */
+  --color-line: rgb(255 255 255 / 0.07);
+  --color-line-strong: rgb(255 255 255 / 0.12);
+
+  /* Text */
+  --color-ink: #ededef;
+  --color-ink-2: #a1a1aa;
+  --color-ink-3: #6b6b75;
+
+  /* Brand: violet -> pink -> cyan. accent is the violet end. */
+  --color-accent: #a78bfa;
+  --color-accent-strong: #7c3aed;
+  --color-brand-violet: #8b5cf6;
+  --color-brand-pink: #ec4899;
+  --color-brand-cyan: #22d3ee;
+
+  --animate-fade-in: fade-in 0.35s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  --animate-toast-in: toast-in 0.35s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  --animate-shimmer: shimmer 1.6s linear infinite;
+
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+
+  @keyframes toast-in {
+    from {
+      opacity: 0;
+      transform: translateY(12px) scale(0.98);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+
+  @keyframes shimmer {
+    from {
+      background-position: 200% 0;
+    }
+    to {
+      background-position: -200% 0;
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ base */
+
+@layer base {
+  html {
+    color-scheme: dark;
+    background: var(--color-canvas);
+  }
+
+  body {
+    color: var(--color-ink);
+    font-feature-settings: "ss01", "cv11";
+  }
+
+  ::selection {
+    background: rgb(167 139 250 / 0.35);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+
+  /* Inputs draw their own focus ring */
+  input:focus-visible,
+  textarea:focus-visible,
+  select:focus-visible {
+    outline: none;
+  }
+
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  summary {
+    cursor: pointer;
+  }
+
+  textarea {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(255 255 255 / 0.12) transparent;
+  }
+
+  select option {
+    background: var(--color-raised);
+    color: var(--color-ink);
+  }
+}
+
+/* ------------------------------------------------------------------ utilities */
+
+@utility field {
+  width: 100%;
+  border-radius: 0.625rem;
+  border: 1px solid var(--color-line-strong);
+  background: rgb(255 255 255 / 0.02);
+  color: var(--color-ink);
+  font-size: 0.875rem;
+  transition:
+    border-color 150ms,
+    box-shadow 150ms,
+    background 150ms;
+
+  &::placeholder {
+    color: var(--color-ink-3);
+  }
+  &:hover:not(:disabled) {
+    border-color: rgb(255 255 255 / 0.18);
+  }
+  &:focus {
+    border-color: rgb(167 139 250 / 0.6);
+    box-shadow: 0 0 0 3px rgb(167 139 250 / 0.15);
+    background: rgb(255 255 255 / 0.03);
+  }
+  &:disabled {
+    opacity: 0.6;
+  }
+}
+
+@utility skeleton {
+  background: linear-gradient(
+    90deg,
+    rgb(255 255 255 / 0.03) 25%,
+    rgb(255 255 255 / 0.07) 50%,
+    rgb(255 255 255 / 0.03) 75%
+  );
+  background-size: 200% 100%;
+  animation: var(--animate-shimmer);
+}
+
+@utility bg-grid {
+  background-image:
+    linear-gradient(rgb(255 255 255 / 0.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(255 255 255 / 0.035) 1px, transparent 1px);
+  background-size: 48px 48px;
+}
+
+/* Violet -> pink -> cyan, for primary actions and highlights */
+@utility bg-brand {
+  background-image: linear-gradient(110deg, #7c3aed 0%, #c026d3 50%, #db2777 100%);
+}
+
+@utility text-brand {
+  background-image: linear-gradient(100deg, #a78bfa 0%, #f472b6 50%, #22d3ee 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* Gradient hairline around an element (put on a wrapper with 1px padding) */
+@utility border-brand {
+  background-image: linear-gradient(120deg, rgb(139 92 246 / 0.7), rgb(236 72 153 / 0.5), rgb(34 211 238 / 0.6));
+}
+
+/* Soft colored light behind the page */
+@utility aurora {
+  background:
+    radial-gradient(40% 50% at 12% 0%, rgb(139 92 246 / 0.18), transparent 70%),
+    radial-gradient(35% 45% at 88% 4%, rgb(34 211 238 / 0.12), transparent 70%),
+    radial-gradient(30% 40% at 55% 0%, rgb(236 72 153 / 0.10), transparent 70%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

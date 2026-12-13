@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { ArrowRightIcon, PenIcon, SparklesIcon, Spinner } from "@/app/components/icons";
+import { Badge, Button, Card, CardHeader, cx, hueFor } from "@/app/components/ui";
 import { getPostFormat } from "@/lib/contentRules";
 import type { TopicItem } from "@/lib/types";
 
@@ -23,95 +25,119 @@ export function TopicPicker({
   const [customTopic, setCustomTopic] = useState("");
 
   return (
-    <section id="step-topic" className="scroll-mt-24 bg-[#0F1422] p-6 rounded-xl border border-gray-800 space-y-4">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-sm font-semibold text-cyan-400 uppercase tracking-wide">
-            1. Choose a topic
-          </h2>
-          <p className="text-xs text-gray-400">
-            Get ideas from this week&apos;s dev news and new tools (skipping what your Page already posted), or type
-            your own.
-          </p>
-        </div>
-        <button
-          onClick={onFetchTopics}
-          disabled={fetchingTopics}
-          className="bg-purple-600 hover:bg-purple-500 text-white font-medium px-5 py-2.5 rounded-lg text-sm transition-all disabled:opacity-50 cursor-pointer shrink-0"
-        >
-          {fetchingTopics ? "Finding ideas..." : topics.length > 0 ? "💡 Suggest 5 more" : "💡 Suggest 5 ideas"}
-        </button>
-      </div>
+    <Card id="step-topic" hue="violet" className="p-5 sm:p-6">
+      <CardHeader
+        step={1}
+        title="Choose a topic"
+        description="Ideas from this week's dev news and new tools, skipping what your Page already posted. Or write your own."
+        actions={
+          <Button
+            variant="secondary"
+            icon={SparklesIcon}
+            className="[&>svg]:text-violet-400"
+            loading={fetchingTopics}
+            onClick={onFetchTopics}
+          >
+            {fetchingTopics ? "Finding ideas" : topics.length > 0 ? "Suggest 5 more" : "Suggest 5 ideas"}
+          </Button>
+        }
+      />
 
       <form
-        className="flex gap-2"
+        className="group mt-5 flex items-center gap-2 rounded-xl border border-line-strong bg-white/[0.02] p-1.5 pl-3.5 transition-[border-color,box-shadow] focus-within:border-accent/60 focus-within:shadow-[0_0_0_3px_rgb(167_139_250/0.15)]"
         onSubmit={(e) => {
           e.preventDefault();
           if (customTopic.trim()) onPickTopic(customTopic.trim());
         }}
       >
+        <PenIcon size={15} className="shrink-0 text-ink-3 transition-colors group-focus-within:text-violet-400" />
         <input
           type="text"
           aria-label="Your own topic"
-          placeholder="Or type your own topic, e.g. '7 Git commands for undoing mistakes'"
+          placeholder="Your own topic, e.g. 7 Git commands for undoing mistakes"
           value={customTopic}
           maxLength={200}
           onChange={(e) => setCustomTopic(e.target.value)}
-          className="flex-1 bg-[#181F33] border border-gray-700 rounded-lg px-4 py-2 text-sm text-white focus:outline-none focus:border-cyan-400"
+          className="h-9 min-w-0 flex-1 bg-transparent text-sm text-ink placeholder:text-ink-3 focus:outline-none"
         />
-        <button
-          type="submit"
-          disabled={generatingPost || !customTopic.trim()}
-          className="bg-cyan-600 hover:bg-cyan-500 text-white font-medium px-4 py-2 rounded-lg text-sm transition-all disabled:opacity-50 cursor-pointer"
-        >
+        <Button type="submit" variant="primary" disabled={generatingPost || !customTopic.trim()}>
           Write post
-        </button>
+          <ArrowRightIcon size={14} />
+        </Button>
       </form>
 
       {fetchingTopics && topics.length === 0 && (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 pt-2" aria-hidden="true">
-          {[0, 1, 2].map((i) => (
-            <div key={i} className="h-28 rounded-lg border border-gray-800 bg-[#131826] animate-pulse" />
+        <div className="mt-5 grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3" aria-hidden="true">
+          {[0, 1, 2, 3, 4].map((i) => (
+            <div key={i} className="space-y-3 rounded-xl border border-line p-4">
+              <div className="skeleton h-4 w-20 rounded" />
+              <div className="skeleton h-4 w-4/5 rounded" />
+              <div className="space-y-1.5">
+                <div className="skeleton h-3 w-full rounded" />
+                <div className="skeleton h-3 w-2/3 rounded" />
+              </div>
+            </div>
           ))}
         </div>
       )}
 
       {topics.length > 0 && (
-        <p className="text-[11px] text-gray-500">Click an idea to write the full post.</p>
-      )}
-
-      {topics.length > 0 && (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 pt-2">
-          {topics.map((t) => (
-            // A real <button> so topics work with the keyboard and screen readers
-            <button
-              type="button"
-              key={t.id}
-              onClick={() => onPickTopic(t.title, t.format)}
-              disabled={generatingPost}
-              className={`text-left p-4 rounded-lg border cursor-pointer transition-all disabled:cursor-wait ${
-                selectedTopic === t.title
-                  ? "bg-[#182238] border-cyan-400 shadow-md"
-                  : "bg-[#131826] border-gray-700/80 hover:border-purple-400"
-              }`}
-            >
-              <span className="text-[10px] font-mono font-bold bg-purple-900/60 text-purple-300 px-2 py-0.5 rounded border border-purple-500/30">
-                {t.tag}
-              </span>
-              {t.format && (
-                <span className="ml-1.5 text-[10px] font-mono text-cyan-300">
-                  {getPostFormat(t.format)?.name}
-                </span>
-              )}
-              {generatingPost && selectedTopic === t.title && (
-                <span className="ml-1.5 text-[10px] font-semibold text-amber-300 animate-pulse">Writing…</span>
-              )}
-              <h3 className="font-semibold text-sm text-white mt-2 mb-1">{t.title}</h3>
-              <p className="text-xs text-gray-400">{t.summary}</p>
-            </button>
-          ))}
+        <div className="mt-6">
+          <p className="mb-3 text-xs text-ink-3">Pick an idea to write the full post</p>
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
+            {topics.map((t, i) => {
+              const isSelected = selectedTopic === t.title;
+              const isWriting = generatingPost && isSelected;
+              return (
+                // A real <button> so topics work with the keyboard and screen readers
+                <button
+                  type="button"
+                  key={t.id}
+                  onClick={() => onPickTopic(t.title, t.format)}
+                  disabled={generatingPost}
+                  style={{ animationDelay: `${i * 40}ms` }}
+                  className={cx(
+                    "group relative flex animate-fade-in flex-col rounded-xl border p-4 text-left transition-all duration-200 disabled:cursor-wait",
+                    isSelected
+                      ? "border-violet-400/50 bg-violet-500/[0.08] shadow-[0_0_0_1px_rgb(167_139_250/0.2)]"
+                      : "border-line bg-white/[0.015] enabled:hover:-translate-y-0.5 enabled:hover:border-line-strong enabled:hover:bg-white/[0.03]",
+                    generatingPost && !isSelected && "opacity-50"
+                  )}
+                >
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge mono tone={hueFor(t.tag)}>{t.tag}</Badge>
+                    {t.format && <span className="text-[11px] text-ink-3">{getPostFormat(t.format)?.name}</span>}
+                  </div>
+                  <h3 className="mt-3 text-sm leading-snug font-medium text-ink">{t.title}</h3>
+                  <p className="mt-1.5 line-clamp-3 text-[13px] leading-relaxed text-ink-3">{t.summary}</p>
+                  <span
+                    className={cx(
+                      "mt-4 inline-flex items-center gap-1.5 text-xs font-medium transition-all",
+                      isWriting
+                        ? "text-violet-300"
+                        : "text-ink-3 group-enabled:group-hover:text-violet-300"
+                    )}
+                  >
+                    {isWriting ? (
+                      <>
+                        <Spinner size={12} /> Writing
+                      </>
+                    ) : (
+                      <>
+                        Write this post
+                        <ArrowRightIcon
+                          size={12}
+                          className="transition-transform group-enabled:group-hover:translate-x-0.5"
+                        />
+                      </>
+                    )}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
-    </section>
+    </Card>
   );
 }

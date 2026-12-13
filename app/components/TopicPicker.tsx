@@ -23,22 +23,23 @@ export function TopicPicker({
   const [customTopic, setCustomTopic] = useState("");
 
   return (
-    <section className="bg-[#0F1422] p-6 rounded-xl border border-gray-800 space-y-4">
+    <section id="step-topic" className="scroll-mt-24 bg-[#0F1422] p-6 rounded-xl border border-gray-800 space-y-4">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h2 className="text-sm font-semibold text-cyan-400 uppercase tracking-wide">
-            1. Post Ideas
+            1. Choose a topic
           </h2>
           <p className="text-xs text-gray-400">
-            Practical ideas from this week's dev news, new tools and your settings. Skips what your Page already posted.
+            Get ideas from this week&apos;s dev news and new tools (skipping what your Page already posted), or type
+            your own.
           </p>
         </div>
         <button
           onClick={onFetchTopics}
           disabled={fetchingTopics}
-          className="bg-purple-600 hover:bg-purple-500 text-white font-medium px-5 py-2.5 rounded-lg text-sm transition-all disabled:opacity-50 cursor-pointer"
+          className="bg-purple-600 hover:bg-purple-500 text-white font-medium px-5 py-2.5 rounded-lg text-sm transition-all disabled:opacity-50 cursor-pointer shrink-0"
         >
-          {fetchingTopics ? "Researching Topics..." : "⚡ Generate 5 Topics"}
+          {fetchingTopics ? "Finding ideas..." : topics.length > 0 ? "💡 Suggest 5 more" : "💡 Suggest 5 ideas"}
         </button>
       </div>
 
@@ -51,6 +52,7 @@ export function TopicPicker({
       >
         <input
           type="text"
+          aria-label="Your own topic"
           placeholder="Or type your own topic, e.g. '7 Git commands for undoing mistakes'"
           value={customTopic}
           maxLength={200}
@@ -62,9 +64,21 @@ export function TopicPicker({
           disabled={generatingPost || !customTopic.trim()}
           className="bg-cyan-600 hover:bg-cyan-500 text-white font-medium px-4 py-2 rounded-lg text-sm transition-all disabled:opacity-50 cursor-pointer"
         >
-          Use Topic
+          Write post
         </button>
       </form>
+
+      {fetchingTopics && topics.length === 0 && (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 pt-2" aria-hidden="true">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="h-28 rounded-lg border border-gray-800 bg-[#131826] animate-pulse" />
+          ))}
+        </div>
+      )}
+
+      {topics.length > 0 && (
+        <p className="text-[11px] text-gray-500">Click an idea to write the full post.</p>
+      )}
 
       {topics.length > 0 && (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 pt-2">
@@ -88,6 +102,9 @@ export function TopicPicker({
                 <span className="ml-1.5 text-[10px] font-mono text-cyan-300">
                   {getPostFormat(t.format)?.name}
                 </span>
+              )}
+              {generatingPost && selectedTopic === t.title && (
+                <span className="ml-1.5 text-[10px] font-semibold text-amber-300 animate-pulse">Writing…</span>
               )}
               <h3 className="font-semibold text-sm text-white mt-2 mb-1">{t.title}</h3>
               <p className="text-xs text-gray-400">{t.summary}</p>

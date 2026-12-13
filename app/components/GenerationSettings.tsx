@@ -36,7 +36,10 @@ export function GenerationSettings({ settings, onChange }: Props) {
 
   return (
     <section className="bg-[#0F1422] p-5 rounded-xl border border-gray-800">
-      <h2 className="text-sm font-semibold text-cyan-400 uppercase tracking-wide mb-3">Post settings</h2>
+      <div className="flex flex-wrap items-baseline justify-between gap-2 mb-3">
+        <h2 className="text-sm font-semibold text-cyan-400 uppercase tracking-wide">Post settings</h2>
+        <p className="text-[11px] text-gray-500">Used for every idea and post. Saved in this browser.</p>
+      </div>
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
         <Field id="set-audience" label="Audience">
           <select

@@ -1,14 +1,17 @@
-import { useEffect, useRef } from "react";
+import { useRef, useState } from "react";
 import type { SelectedImage } from "@/lib/types";
 
-const ACCEPTED_TYPES = "image/jpeg,image/png,image/webp";
+// Keep in step with the limits in app/api/publish/route.ts.
+const ACCEPTED_TYPES = ["image/jpeg", "image/png", "image/webp"];
 const MAX_IMAGES = 10;
+const MAX_IMAGE_MB = 8;
 
 interface Props {
   images: SelectedImage[];
   shareToInstagram: boolean;
   publishing: boolean;
-  onImagesChange: (files: File[]) => void;
+  onAddImages: (files: File[]) => void;
+  onRemoveImage: (index: number) => void;
   onShareToInstagramChange: (value: boolean) => void;
   onPublish: (mode: "publish" | "draft") => void;
 }
@@ -17,80 +20,154 @@ export function PublishPanel({
   images,
   shareToInstagram,
   publishing,
-  onImagesChange,
+  onAddImages,
+  onRemoveImage,
   onShareToInstagramChange,
   onPublish,
 }: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const [dragging, setDragging] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
 
-  // Reset the file input too when the page clears the images (e.g. a new post was generated).
-  useEffect(() => {
-    if (images.length === 0 && inputRef.current) inputRef.current.value = "";
-  }, [images]);
+  const roomLeft = MAX_IMAGES - images.length;
 
-  const previews = images.map((img) => img.previewUrl);
-  const tooMany = images.length > MAX_IMAGES;
+  // Check files here so problems show up right away, not after a failed publish.
+  const addFiles = (files: File[]) => {
+    const problems: string[] = [];
+    const usable = files.filter((f) => {
+      if (!ACCEPTED_TYPES.includes(f.type)) {
+        problems.push(`"${f.name}" isn't a JPEG, PNG or WebP image`);
+        return false;
+      }
+      if (f.size > MAX_IMAGE_MB * 1024 * 1024) {
+        problems.push(`"${f.name}" is over ${MAX_IMAGE_MB} MB`);
+        return false;
+      }
+      return true;
+    });
+    const accepted = usable.slice(0, Math.max(roomLeft, 0));
+    if (usable.length > accepted.length) {
+      problems.push(`${usable.length - accepted.length} skipped: a post can have at most ${MAX_IMAGES} images`);
+    }
+    setNote(problems.length > 0 ? `Not added: ${problems.join("; ")}.` : null);
+    if (accepted.length > 0) onAddImages(accepted);
+  };
+
+  const canSubmit = !publishing && images.length > 0;
 
   return (
     <>
-      <div>
-        <label htmlFor="images" className="text-xs font-semibold text-cyan-400 block mb-1.5">
-          4. Upload Image (1 for Post, or 2–{MAX_IMAGES} for Carousel)
-        </label>
+      <div id="step-publish" className="scroll-mt-24">
+        <div className="flex items-baseline justify-between mb-1.5">
+          <h3 className="text-xs font-semibold text-cyan-400">4. Add your image and publish</h3>
+          {images.length > 0 && (
+            <span className="text-[11px] text-gray-400">
+              {images.length === 1 ? "Single post" : `Carousel · ${images.length} slides`}
+            </span>
+          )}
+        </div>
+
         <input
-          id="images"
           ref={inputRef}
           type="file"
-          accept={ACCEPTED_TYPES}
+          accept={ACCEPTED_TYPES.join(",")}
           multiple
-          onChange={(e) => onImagesChange(Array.from(e.target.files || []))}
-          className="block w-full text-xs text-gray-400 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-purple-600 file:text-white hover:file:bg-purple-500 cursor-pointer bg-[#181F33] border border-gray-700 rounded-lg p-2"
+          className="sr-only"
+          tabIndex={-1}
+          aria-hidden="true"
+          onChange={(e) => {
+            addFiles(Array.from(e.target.files || []));
+            e.target.value = ""; // so choosing the same file again still works
+          }}
         />
-        {tooMany && (
-          <p className="text-xs text-red-400 mt-1.5">
-            {images.length} images selected; the limit is {MAX_IMAGES}.
+
+        {roomLeft > 0 && (
+          <button
+            type="button"
+            onClick={() => inputRef.current?.click()}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragging(true);
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragging(false);
+              addFiles(Array.from(e.dataTransfer.files));
+            }}
+            className={`w-full rounded-lg border-2 border-dashed px-4 py-5 text-center transition-all cursor-pointer ${
+              dragging
+                ? "border-cyan-400 bg-cyan-950/30"
+                : "border-gray-700 bg-[#131826] hover:border-purple-400"
+            }`}
+          >
+            <span className="block text-sm text-gray-200">
+              {images.length === 0 ? "📁 Drop images here, or click to choose" : "➕ Add more images"}
+            </span>
+            <span className="block text-[11px] text-gray-500 mt-1">
+              JPEG, PNG or WebP · up to {MAX_IMAGE_MB} MB each · 1 image = post, 2–{MAX_IMAGES} = carousel
+            </span>
+          </button>
+        )}
+
+        {note && (
+          <p role="alert" className="text-xs text-amber-300 mt-1.5">
+            {note}
           </p>
         )}
 
-        {previews.length === 1 && (
-          <div className="mt-4 w-full max-w-sm mx-auto aspect-[4/5] rounded-lg overflow-hidden border border-gray-700 bg-[#0B0F19]">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={previews[0]} alt="Upload preview" className="w-full h-full object-cover" />
-          </div>
-        )}
-
-        {previews.length > 1 && (
-          <div className="mt-4 grid grid-cols-2 sm:grid-cols-3 gap-2">
-            {previews.map((src, idx) => (
+        {images.length > 0 && (
+          <div
+            className={
+              images.length === 1 ? "mt-4 max-w-xs mx-auto" : "mt-4 grid grid-cols-2 sm:grid-cols-3 gap-2"
+            }
+          >
+            {images.map((img, idx) => (
               <div
-                key={src}
-                className="relative aspect-square rounded-lg overflow-hidden border border-gray-700 bg-[#0B0F19]"
+                key={img.previewUrl}
+                className={`relative overflow-hidden rounded-lg border border-gray-700 bg-[#0B0F19] ${
+                  images.length === 1 ? "aspect-[4/5]" : "aspect-square"
+                }`}
               >
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={src} alt={`Slide ${idx + 1}`} className="w-full h-full object-cover" />
-                <span className="absolute top-1 left-1 bg-black/75 text-[10px] font-mono px-1.5 py-0.5 rounded text-cyan-300">
-                  Slide {idx + 1}
-                </span>
+                <img
+                  src={img.previewUrl}
+                  alt={images.length === 1 ? "Your image" : `Slide ${idx + 1}`}
+                  className="w-full h-full object-cover"
+                />
+                {images.length > 1 && (
+                  <span className="absolute top-1 left-1 bg-black/75 text-[10px] font-mono px-1.5 py-0.5 rounded text-cyan-300">
+                    Slide {idx + 1}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onRemoveImage(idx)}
+                  disabled={publishing}
+                  aria-label={images.length === 1 ? "Remove image" : `Remove slide ${idx + 1}`}
+                  className="absolute top-1 right-1 h-6 w-6 rounded-full bg-black/75 text-xs text-white hover:bg-red-600 cursor-pointer disabled:opacity-50"
+                >
+                  ✕
+                </button>
               </div>
             ))}
           </div>
         )}
       </div>
 
-      <div className="flex items-center justify-between p-3.5 bg-[#131826] border border-gray-700 rounded-lg">
+      <div className="flex items-center justify-between gap-3 p-3.5 bg-[#131826] border border-gray-700 rounded-lg">
         <div>
-          <span className="text-sm font-semibold text-white flex items-center gap-2">
-            📸 Share to Instagram (AI Content: ON)
+          <span id="ig-label" className="text-sm font-semibold text-white">
+            📸 Also post to Instagram
           </span>
           <p className="text-xs text-gray-400">
-            Uploads via Cloudinary & publishes with{" "}
-            <code className="text-cyan-300">is_ai_generated: true</code>.
+            Only when you publish now. Posts on both sites are labelled as AI-generated.
           </p>
         </div>
-        <label className="relative inline-flex items-center cursor-pointer">
+        <label className="relative inline-flex items-center cursor-pointer shrink-0">
           <input
             type="checkbox"
-            aria-label="Share to Instagram"
+            aria-labelledby="ig-label"
             checked={shareToInstagram}
             onChange={(e) => onShareToInstagramChange(e.target.checked)}
             className="sr-only peer"
@@ -99,21 +176,28 @@ export function PublishPanel({
         </label>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <button
-          onClick={() => onPublish("draft")}
-          disabled={publishing || images.length === 0 || tooMany}
-          className="w-full bg-slate-700 hover:bg-slate-600 text-white font-semibold py-3 rounded-lg text-sm transition-all disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
-        >
-          {publishing ? "Working..." : "📝 Save as FB Draft"}
-        </button>
-        <button
-          onClick={() => onPublish("publish")}
-          disabled={publishing || images.length === 0 || tooMany}
-          className="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-semibold py-3 rounded-lg text-sm transition-all shadow-lg disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
-        >
-          {publishing ? "Publishing..." : "🚀 Publish Now"}
-        </button>
+      <div className="space-y-2">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <button
+            onClick={() => onPublish("draft")}
+            disabled={!canSubmit}
+            className="w-full bg-slate-700 hover:bg-slate-600 text-white font-semibold py-3 rounded-lg text-sm transition-all disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
+          >
+            {publishing ? "Working..." : "📝 Save as Facebook draft"}
+          </button>
+          <button
+            onClick={() => onPublish("publish")}
+            disabled={!canSubmit}
+            className="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-semibold py-3 rounded-lg text-sm transition-all shadow-lg disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
+          >
+            {publishing ? "Publishing..." : "🚀 Publish now"}
+          </button>
+        </div>
+        <p className="text-[11px] text-gray-500 text-center">
+          {images.length === 0
+            ? "Add at least one image to save or publish."
+            : "Drafts go to Facebook only. You'll be asked to confirm before anything goes public."}
+        </p>
       </div>
     </>
   );

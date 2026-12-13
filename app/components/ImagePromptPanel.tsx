@@ -40,27 +40,38 @@ export function ImagePromptPanel({
     : [];
 
   return (
-    <div>
+    <div id="step-image" className="scroll-mt-24">
       <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-        <label htmlFor="image-prompt" className="text-xs font-semibold text-cyan-400">
-          3. Image Prompt ({imageStyle === "card" ? "cheatsheet card" : "your photo"}, 4:5)
-        </label>
+        <div>
+          <label htmlFor="image-prompt" className="text-xs font-semibold text-cyan-400">
+            3. Make the image ({imageStyle === "card" ? "cheatsheet card" : "your photo"}, 4:5)
+          </label>
+          <p className="text-[11px] text-gray-500">
+            {imageStyle === "card"
+              ? "Copy the prompt into your image generator (e.g. ChatGPT or Gemini), then add the result below."
+              : "Copy the prompt into your image generator with your reference photo attached, then add the result below."}
+          </p>
+        </div>
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-[11px] font-mono bg-purple-900/60 text-purple-300 px-2 py-0.5 rounded border border-purple-500/30">
+          <span
+            title="Current look"
+            className="text-[11px] font-mono bg-purple-900/60 text-purple-300 px-2 py-0.5 rounded border border-purple-500/30"
+          >
             {styleTheme}
           </span>
           <button
             onClick={onChangeStyle}
             disabled={changingStyle}
+            title="New colors or scene, same words on the image"
             className="text-xs bg-purple-700 hover:bg-purple-600 border border-purple-500/50 px-2.5 py-1 rounded text-white cursor-pointer disabled:opacity-50"
           >
-            {changingStyle ? "Switching..." : "🎨 Change Style"}
+            {changingStyle ? "Switching..." : "🎨 Try another look"}
           </button>
           <button
             onClick={() => copy("prompt", imagePrompt)}
             className="text-xs bg-gray-800 hover:bg-gray-700 border border-gray-600 px-2.5 py-1 rounded text-white cursor-pointer"
           >
-            {copied === "prompt" ? "✅ Copied!" : "📋 Copy Prompt"}
+            {copied === "prompt" ? "✅ Copied!" : "📋 Copy prompt"}
           </button>
         </div>
       </div>
@@ -84,7 +95,8 @@ export function ImagePromptPanel({
 
       {referencePhoto && (
         <p className="text-[11px] text-amber-300 bg-amber-950/40 border border-amber-500/30 rounded px-2.5 py-1.5 mb-2">
-          📸 Attach Reference Photo: <strong className="font-mono">{referencePhoto}</strong>
+          📸 Attach this reference photo in your image generator:{" "}
+          <strong className="font-mono">{referencePhoto}</strong>
         </p>
       )}
 

@@ -71,3 +71,44 @@ export async function deleteFromCloudinary(publicIds: string[]): Promise<void> {
     if (r.status === "rejected") console.warn(`Could not delete ${publicIds[i]} from Cloudinary`, r.reason);
   });
 }
+
+// ---------------------------------------------------------------------------
+// Small JSON files ("raw" files in Cloudinary). The content engine keeps its memory in one,
+// so it needs no database. The files are public to anyone who knows the exact URL,
+// so only store things that are fine to be public (topic titles and post stats).
+// ---------------------------------------------------------------------------
+
+export interface StoredJsonFile {
+  publicId: string;
+  /** Versioned URL, so a changed file never comes back stale from the CDN. */
+  url: string;
+  createdAt: string;
+}
+
+export async function saveJsonToCloudinary(publicId: string, data: unknown): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const stream = cloudinary.uploader.upload_stream(
+      { resource_type: "raw", public_id: publicId, overwrite: true, invalidate: true },
+      (error, result) => (error || !result ? reject(error || new Error("Cloudinary save failed")) : resolve())
+    );
+    stream.end(Buffer.from(JSON.stringify(data), "utf8"));
+  });
+}
+
+/** One JSON file by id, or null if it doesn't exist. */
+export async function findJsonInCloudinary(publicId: string): Promise<StoredJsonFile | null> {
+  try {
+    const r = await cloudinary.api.resource(publicId, { resource_type: "raw" });
+    return { publicId: r.public_id, url: r.secure_url, createdAt: r.created_at };
+  } catch (err) {
+    const status = (err as { error?: { http_code?: number } })?.error?.http_code;
+    if (status === 404) return null;
+    throw err;
+  }
+}
+
+export async function readJsonFromCloudinary(file: StoredJsonFile): Promise<unknown> {
+  const res = await fetch(file.url, { cache: "no-store", signal: AbortSignal.timeout(15_000) });
+  if (!res.ok) throw new Error(`Could not read ${file.publicId} (${res.status})`);
+  return res.json();
+}

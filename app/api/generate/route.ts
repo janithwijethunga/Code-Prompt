@@ -1,33 +1,37 @@
 import { NextResponse } from "next/server";
 import {
   AUDIENCES,
-  AUDITOR_RULES,
   BRAND_CONFIG,
   MODEL_SETTINGS,
   TONES,
-  buildCaptionRules,
   buildImagePromptRules,
   pickPostFormat,
   readOptions,
-  scenesFor,
   type GenerationOptions,
-  type ImageStyleId,
-  type PhotoScene,
-  type PostFormat,
 } from "@/lib/contentRules";
 import { callGroqJson, getGroqClient } from "@/lib/groq";
 import { getRecentPostSnippets } from "@/lib/meta";
+import { parseGraphicText, parseHooks } from "@/lib/validate";
 import {
-  findBannedPhrases,
-  parseGeneratedPost,
-  parseGraphicText,
-  parseHooks,
-  type PostFallback,
-} from "@/lib/validate";
+  GRAPHIC_TEXT_SCHEMA,
+  JSON_RULE,
+  pickDifferentScene,
+  visualBrief,
+  writePost,
+} from "@/lib/writePost";
 import { errorMessage } from "@/lib/errors";
-import type { GraphicText } from "@/lib/types";
+import { dayKey, guessPillar, readTimeZone } from "@/lib/contentPlan";
+import { usedKeyFor } from "@/lib/contentEngine";
+import { rememberPost } from "@/lib/engineState";
+import { groundTopic } from "@/lib/grounding";
+import { isSafePublicUrl } from "@/lib/sourceText";
+import { TOPIC_BANK } from "@/lib/topicBank";
+import type { GraphicText, TopicSource } from "@/lib/types";
 
 const DEFAULT_TOPIC = "8 VS Code shortcuts that save an hour a week";
+// Reading source pages and trend feeds adds a few seconds to the AI calls.
+export const maxDuration = 120;
+
 const MAX_TOPIC_LENGTH = 200;
 const MAX_CAPTION_LENGTH = 5_000;
 
@@ -40,9 +44,30 @@ interface GenerateRequest {
   currentCaption: string;
   graphicText?: GraphicText;
   options: GenerationOptions;
+  /** The page the topic came from (a suggested idea): the post is written from its text. */
+  source?: TopicSource;
 }
 
 const asString = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
+
+/** Only accept a source that looks like one the site suggested: public https pages, at most 3. */
+function readSource(raw: unknown): TopicSource | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const r = raw as Record<string, unknown>;
+  const url = asString(r.url, 500);
+  if (!isSafePublicUrl(url)) return undefined;
+  const extraUrls = Array.isArray(r.extraUrls)
+    ? r.extraUrls.map((u) => asString(u, 500)).filter(isSafePublicUrl).slice(0, 2)
+    : undefined;
+  const bankId = asString(r.bankId, 60);
+  return {
+    kind: r.kind === "trending" ? "trending" : "evergreen",
+    name: asString(r.name, 80) || new URL(url).hostname,
+    url,
+    extraUrls: extraUrls?.length ? extraUrls : undefined,
+    bankId: /^[a-z0-9-]+$/.test(bankId) ? bankId : undefined,
+  };
+}
 
 function readRequest(body: unknown): GenerateRequest {
   const b = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
@@ -59,28 +84,9 @@ function readRequest(body: unknown): GenerateRequest {
     currentCaption: asString(b.currentCaption, MAX_CAPTION_LENGTH),
     graphicText: parseGraphicText(b.graphicText),
     options,
+    source: readSource(b.source),
   };
 }
-
-function pickDifferentScene(style: ImageStyleId, excludeStyle?: string): PhotoScene {
-  const all = scenesFor(style);
-  const pool = excludeStyle ? all.filter((s) => s.name !== excludeStyle) : all;
-  const list = pool.length > 0 ? pool : all;
-  return list[Math.floor(Math.random() * list.length)];
-}
-
-/** The scene or color theme, plus the expression only when a person is in the picture. */
-function visualBrief(style: ImageStyleId, format: PostFormat, scene: PhotoScene): string {
-  if (style === "card") {
-    return `Image style: cheatsheet card (no people)\nAssigned Color Theme: "${scene.name}"\nTheme Direction: ${scene.details}`;
-  }
-  return `Image style: personal-brand photo\nAssigned Photo Scenario: "${scene.name}"\nScene Direction: ${scene.details}\nAssigned Facial Expression & Pose: ${format.expressionDirection}`;
-}
-
-const GRAPHIC_TEXT_SCHEMA = `"graphic_text": { "headline": "2 to 5 words", "badge": "2 to 3 words", "lines": ["up to 5 short lines, each under 6 words"] }`;
-
-const JSON_RULE = `JSON FORMATTING RULE:
-Use single quotes (') instead of double quotes (") inside text values, and use \\n for line breaks so the JSON never breaks.`;
 
 const badGateway = (error: string) => NextResponse.json({ error }, { status: 502 });
 
@@ -192,131 +198,30 @@ Output ONLY valid JSON:
     }
 
     // =========================================================
-    // FULL MODE, PASS 1: WRITER
+    // FULL MODE: WRITER + FACT-CHECK (see lib/writePost.ts)
     // =========================================================
-    const recentHistory = await getRecentPostSnippets(15, 2);
-    const historyBlock =
-      recentHistory.length > 0
-        ? `\nRECENT POSTS ON THE PAGE (do not reuse these hooks, examples, tools or angles):\n${recentHistory.map((h, i) => `${i + 1}. ${h}`).join("\n")}\n`
-        : "";
-
-    const writerPrompt = `
-You are writing a post for the Facebook page '${BRAND_CONFIG.pageName}', which shares ${BRAND_CONFIG.promise}.
-Audience: ${audience.who}
-Topic: "${topic}"
-Post Format: "${chosenFormat.name}" (Goal: ${chosenFormat.goal})
-${visualBrief(options.imageStyle, chosenFormat, chosenScene)}
-${historyBlock}
-${chosenFormat.captionStructure}
-
-${buildCaptionRules(options, chosenFormat)}
-
-GRAPHIC TEXT (the words that go on the image):
-${chosenFormat.imageHeadlineGuide}
-
-${buildImagePromptRules(options.imageStyle)}
-
-${JSON_RULE}
-
-Output ONLY valid JSON:
-{
-  "title": "Short topic title",
-  "post_caption": "Full standalone caption with \\n line breaks",
-  ${GRAPHIC_TEXT_SCHEMA},
-  "image_prompt": "Complete image prompt...",
-  "fact_check": ["claims the reader should double-check, e.g. a shortcut or a 'free' claim"]
-}
-`;
-
-    const fallback: PostFallback = {
-      title: topic,
-      post_format: chosenFormat.name,
-      post_format_id: chosenFormat.id,
-      style_theme: chosenScene.name,
-      image_style: options.imageStyle,
-    };
-
-    const draft = parseGeneratedPost(
-      await callGroqJson(
-        client,
-        "You are a practical developer educator who writes accurate, copy-paste-ready posts. Output strictly valid JSON with properly escaped newlines.",
-        writerPrompt,
-        MODEL_SETTINGS.writer
-      ),
-      fallback
-    );
-    if (!draft) return badGateway("The AI returned an incomplete post. Try again.");
-
-    // =========================================================
-    // FULL MODE, PASS 2: FACT-CHECK & EDIT
-    // =========================================================
-    const auditorPrompt = `
-You are a senior developer and editor checking a Facebook post for '${BRAND_CONFIG.pageName}' before it is published.
-Audience: ${audience.who}
-Post Format: "${chosenFormat.name}"
-${visualBrief(options.imageStyle, chosenFormat, chosenScene)}
-
-REQUIRED FORMAT STRUCTURE:
-${chosenFormat.captionStructure}
-
-RULES THE POST MUST FOLLOW:
-${buildCaptionRules(options, chosenFormat)}
-${buildImagePromptRules(options.imageStyle)}
-
-DRAFT JSON:
-${JSON.stringify(
-  {
-    title: draft.title,
-    post_caption: draft.post_caption,
-    graphic_text: draft.graphic_text,
-    image_prompt: draft.image_prompt,
-    fact_check: draft.fact_check,
-  },
-  null,
-  2
-)}
-
-${AUDITOR_RULES}
-
-${JSON_RULE}
-
-Return ONLY the corrected, strictly valid JSON with the same keys:
-{
-  "title": "...",
-  "post_caption": "...",
-  ${GRAPHIC_TEXT_SCHEMA},
-  "image_prompt": "...",
-  "fact_check": ["..."]
-}
-`;
-
-    let finalPost = draft;
-    try {
-      const audited = parseGeneratedPost(
-        await callGroqJson(
-          client,
-          "You are a careful technical editor. Accuracy comes first: you fix or remove anything that isn't real or current. Return ONLY strictly valid JSON.",
-          auditorPrompt,
-          MODEL_SETTINGS.auditor
-        ),
-        fallback
-      );
-      if (audited) {
-        finalPost = {
-          ...audited,
-          graphic_text: audited.graphic_text ?? draft.graphic_text,
-          fact_check: audited.fact_check?.length ? audited.fact_check : draft.fact_check,
-        };
-      }
-    } catch (auditErr) {
-      console.warn("Auditor pass skipped, returning draft:", auditErr);
-    }
-
-    return NextResponse.json({
-      ...finalPost,
-      reference_photo: options.imageStyle === "person" ? chosenFormat.referencePhoto : undefined,
-      warnings: findBannedPhrases(finalPost.post_caption),
+    // A suggested idea comes with its source page: read it and write from it.
+    const grounding = input.source ? await groundTopic(input.source) : undefined;
+    const post = await writePost(client, topic, options, input.excludeStyle, { grounding });
+    if (!post) return badGateway("The AI returned an incomplete post. Try again.");
+    // Remember it: a suggested idea's topic rotates out for a while, and the post's theme and format
+    // let its Facebook results teach the engine what works (matched by the first line of the caption).
+    const day = dayKey(new Date(), readTimeZone());
+    const hook = post.post_caption.split("\n").map((l) => l.trim()).find(Boolean)?.slice(0, 200);
+    const bankPillar = TOPIC_BANK.find((t) => t.id === input.source?.bankId)?.pillar;
+    await rememberPost({
+      used: input.source ? { key: usedKeyFor(input.source), day, title: topic } : undefined,
+      label: hook
+        ? {
+            hook,
+            pillar: bankPillar ?? options.pillar ?? guessPillar(`${topic}\n${post.post_caption}`),
+            format: post.post_format_id || undefined,
+            sourceKind: input.source?.kind,
+            day,
+          }
+        : undefined,
     });
+    return NextResponse.json(post);
   } catch (error) {
     console.error("Generate Error:", error);
     return NextResponse.json(

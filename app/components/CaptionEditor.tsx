@@ -4,13 +4,14 @@ import {
   CheckIcon,
   ChevronDownIcon,
   CopyIcon,
+  FileTextIcon,
   LogoMark,
   ShieldCheckIcon,
   UndoIcon,
   ZapIcon,
 } from "@/app/components/icons";
 import { Badge, Button, Callout, Card, CardHeader, cx, hueFor } from "@/app/components/ui";
-import type { HookOption } from "@/lib/types";
+import type { HookOption, PostSource } from "@/lib/types";
 
 const HOOK_LIMIT = 115;
 const WORD_LIMIT = 260;
@@ -22,6 +23,8 @@ interface Props {
   postFormat?: string;
   warnings?: string[];
   factCheck?: string[];
+  /** The pages the post was written from, to check it against. */
+  sources?: PostSource[];
   hookOptions: HookOption[];
   loadingHooks: boolean;
   onCaptionChange: (caption: string) => void;
@@ -45,11 +48,51 @@ function Metric({ ok, danger, label, title }: { ok: boolean; danger?: boolean; l
   );
 }
 
+/** The pages a post was written from. For checking only: links in the caption reach fewer people. */
+export function SourceList({ sources }: { sources: PostSource[] }) {
+  const unread = sources.filter((s) => !s.grounded).length;
+  return (
+    <div className="rounded-xl border border-line bg-white/[0.015] px-3 py-2.5 text-[13px]">
+      <p className="flex items-center gap-2.5 font-medium text-ink-2">
+        <FileTextIcon size={15} className="shrink-0 text-emerald-300" />
+        Written from (to check against, not for the caption)
+      </p>
+      <ul className="mt-1.5 space-y-1 pl-[25px]">
+        {sources.map((s) => (
+          <li key={s.url} className="truncate">
+            <a
+              href={s.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-sky-300 underline-offset-2 hover:underline"
+              title={s.url}
+            >
+              {s.name}
+            </a>
+            {!s.grounded && <span className="text-amber-300"> (couldn&apos;t be read)</span>}
+          </li>
+        ))}
+      </ul>
+      {unread > 0 && (
+        <p className="mt-1.5 pl-[25px] text-[12px] text-amber-200/90">
+          {unread === sources.length
+            ? "The source couldn't be read, so this post was written without it. Check every claim yourself."
+            : "Part of the source couldn't be read. Check the claims that came from it."}
+        </p>
+      )}
+      <p className="mt-1.5 pl-[25px] text-[12px] text-ink-3">
+        Want people to have the link? Add it as the first comment after you publish.
+      </p>
+    </div>
+  );
+}
+
 export function CaptionEditor({
   caption,
   postFormat,
   warnings,
   factCheck,
+  sources,
   hookOptions,
   loadingHooks,
   onCaptionChange,
@@ -122,6 +165,8 @@ export function CaptionEditor({
           </ul>
         </details>
       )}
+
+      {sources && sources.length > 0 && <SourceList sources={sources} />}
 
       {hookOptions.length > 0 && (
         <div className="animate-fade-in space-y-2 rounded-xl border border-line bg-white/[0.015] p-3">

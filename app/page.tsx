@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { TopPostBanner } from "@/app/components/AnalyticsSummary";
 import { CaptionEditor } from "@/app/components/CaptionEditor";
+import { EnginePanel } from "@/app/components/EnginePanel";
 import { GenerationSettings } from "@/app/components/GenerationSettings";
 import { PenIcon, Spinner } from "@/app/components/icons";
 import { ImagePromptPanel } from "@/app/components/ImagePromptPanel";
@@ -20,6 +21,7 @@ import type {
   HookOption,
   SelectedImage,
   TopicItem,
+  TopicSource,
 } from "@/lib/types";
 
 const SETTINGS_KEY = "codeprompt.settings";
@@ -154,7 +156,7 @@ export default function Dashboard() {
     }
   };
 
-  const handleGeneratePost = async (topicTitle: string, topicFormat?: string) => {
+  const handleGeneratePost = async (topicTitle: string, topicFormat?: string, topicSource?: TopicSource) => {
     if (!topicTitle.trim() || generatingPost) return;
     if (
       hasUnsavedPost &&
@@ -181,6 +183,8 @@ export default function Dashboard() {
           topic: topicTitle,
           // A format picked in the settings wins over the one suggested with the topic.
           options: { ...settings, formatId: settings.formatId ?? topicFormat },
+          // The idea's source page: the post is written from it.
+          source: topicSource,
         })
       );
     } catch (err) {
@@ -347,6 +351,8 @@ export default function Dashboard() {
 
           <GenerationSettings settings={settings} onChange={updateSettings} />
 
+          <EnginePanel onStatus={setStatus} />
+
           <TopicPicker
             topics={topics}
             selectedTopic={selectedTopic}
@@ -378,6 +384,7 @@ export default function Dashboard() {
                   postFormat={postData.post_format}
                   warnings={postData.warnings}
                   factCheck={postData.fact_check}
+                  sources={postData.sources}
                   hookOptions={hookOptions}
                   loadingHooks={loadingHooks}
                   onCaptionChange={(post_caption) =>

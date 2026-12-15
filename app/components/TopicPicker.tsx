@@ -2,7 +2,7 @@ import { useState } from "react";
 import { ArrowRightIcon, PenIcon, SparklesIcon, Spinner } from "@/app/components/icons";
 import { Badge, Button, Card, CardHeader, cx, hueFor } from "@/app/components/ui";
 import { getPostFormat } from "@/lib/contentRules";
-import type { TopicItem } from "@/lib/types";
+import type { TopicItem, TopicSource } from "@/lib/types";
 
 interface Props {
   topics: TopicItem[];
@@ -10,8 +10,8 @@ interface Props {
   fetchingTopics: boolean;
   generatingPost: boolean;
   onFetchTopics: () => void;
-  /** format is the topic's suggested format id, when it has one. */
-  onPickTopic: (title: string, format?: string) => void;
+  /** format is the topic's suggested format id, source the page it comes from, when they're known. */
+  onPickTopic: (title: string, format?: string, source?: TopicSource) => void;
 }
 
 export function TopicPicker({
@@ -29,7 +29,7 @@ export function TopicPicker({
       <CardHeader
         step={1}
         title="Choose a topic"
-        description="Ideas from this week's dev news and new tools, skipping what your Page already posted. Or write your own."
+        description="Ideas from official docs and what's trending this week, skipping what your Page already posted. Each post is written from its source page. Ideas marked with today's theme come first. Or write your own."
         actions={
           <Button
             variant="secondary"
@@ -93,7 +93,7 @@ export function TopicPicker({
                 <button
                   type="button"
                   key={t.id}
-                  onClick={() => onPickTopic(t.title, t.format)}
+                  onClick={() => onPickTopic(t.title, t.format, t.source)}
                   disabled={generatingPost}
                   style={{ animationDelay: `${i * 40}ms` }}
                   className={cx(
@@ -106,10 +106,21 @@ export function TopicPicker({
                 >
                   <div className="flex flex-wrap items-center gap-1.5">
                     <Badge mono tone={hueFor(t.tag)}>{t.tag}</Badge>
+                    {t.source && (
+                      <Badge tone={t.source.kind === "trending" ? "amber" : "emerald"}>
+                        {t.source.kind === "trending" ? "Trending" : "Evergreen"}
+                      </Badge>
+                    )}
+                    {t.theme && <Badge tone="accent">{t.theme}</Badge>}
                     {t.format && <span className="text-[11px] text-ink-3">{getPostFormat(t.format)?.name}</span>}
                   </div>
                   <h3 className="mt-3 text-sm leading-snug font-medium text-ink">{t.title}</h3>
                   <p className="mt-1.5 line-clamp-3 text-[13px] leading-relaxed text-ink-3">{t.summary}</p>
+                  {t.source && (
+                    <p className="mt-2 truncate text-[11px] text-ink-3" title={t.source.url}>
+                      Source: {t.source.name}
+                    </p>
+                  )}
                   <span
                     className={cx(
                       "mt-4 inline-flex items-center gap-1.5 text-xs font-medium transition-all",
